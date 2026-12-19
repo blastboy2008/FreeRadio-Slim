@@ -84,7 +84,9 @@ GitHub Actions собирает **debug APK для тестирования**. �
 - `README.md` — документация на русском.
 - `README_EN.md` — документация на английском.
 
-## Документация API
+## Источники данных и документация
 
-- [Radio Browser API](https://docs.radio-browser.info/)
-- [Android WorkManager](https://developer.android.com/reference/androidx/work/PeriodicWorkRequest)
+- [Radio Browser API и каталог станций](https://docs.radio-browser.info/) — основной каталог и ежедневные статусы потоков.
+- [IPRD radio directory](https://github.com/iprd-org/iprd) — первоначальный снимок M3U и списки стран.
+- [72FM radio playlists](https://github.com/AlonDrilich/radio-playlists) — список жанров и страновых плейлистов.
+- [Android WorkManager](https://developer.android.com/reference/androidx/work/PeriodicWorkRequest) — фоновые задачи.
