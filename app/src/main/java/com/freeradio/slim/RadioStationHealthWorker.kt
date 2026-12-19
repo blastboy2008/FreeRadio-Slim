@@ -155,15 +155,19 @@ object RadioHealthScheduler {
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
-        val initial = OneTimeWorkRequestBuilder<RadioStationHealthWorker>()
-            .setConstraints(constraints)
-            .addTag(UNIQUE_PERIODIC_NAME)
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            UNIQUE_INITIAL_NAME,
-            ExistingWorkPolicy.KEEP,
-            initial
-        )
+        val preferences = context.getSharedPreferences(RadioStationStore.PREFS, Context.MODE_PRIVATE)
+        if (!preferences.getBoolean("radio-health-initial-scheduled", false)) {
+            val initial = OneTimeWorkRequestBuilder<RadioStationHealthWorker>()
+                .setConstraints(constraints)
+                .addTag(UNIQUE_PERIODIC_NAME)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                UNIQUE_INITIAL_NAME,
+                ExistingWorkPolicy.KEEP,
+                initial
+            )
+            preferences.edit().putBoolean("radio-health-initial-scheduled", true).apply()
+        }
 
         val daily = PeriodicWorkRequestBuilder<RadioStationHealthWorker>(24, TimeUnit.HOURS)
             .setConstraints(constraints)
@@ -233,7 +237,11 @@ class RadioStationHealthWorker(
                         lastCheckedAt = currentTime
                     )
                 } else {
-                    val failedSince = old?.failedSince?.takeIf { it > 0L } ?: currentTime
+                    val consecutiveObservation = old != null &&
+                        old.failedSince > 0L &&
+                        old.lastCheckedAt > 0L &&
+                        currentTime - old.lastCheckedAt <= 48L * 60L * 60L * 1000L
+                    val failedSince = if (consecutiveObservation) old!!.failedSince else currentTime
                     val state = StationHealth(
                         working = false,
                         failedSince = failedSince,
