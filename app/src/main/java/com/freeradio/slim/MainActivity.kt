@@ -173,7 +173,7 @@ private fun FreeRadioApp(context: Context) {
                         prefs.edit().putStringSet("favorites", favorites).apply()
                     })
                     "Музыка" -> LocalMusicScreen(context, controller)
-                    else -> SettingsScreen()
+                    else -> SettingsScreen(context)
                 }
                 if (showAddDialog) {
                     AddStationDialog(
@@ -335,7 +335,7 @@ private fun LocalMusicScreen(context: Context, controller: MediaController?) {
 }
 
 @Composable
-private fun SettingsScreen() {
+private fun SettingsScreen(context: Context) {
     var buffer by remember { mutableFloatStateOf(5f) }
     var bass by remember { mutableFloatStateOf(0f) }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
