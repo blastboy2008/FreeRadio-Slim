@@ -139,12 +139,64 @@ class RadioCatalogDatabase private constructor(context: Context) :
 
     fun queryStationsForHealth(limit: Int = 300): List<Station> {
         return readableDatabase.rawQuery(
-            "SELECT * FROM $TABLE WHERE is_removed=0 ORDER BY last_checked_at ASC LIMIT ?",
+            "SELECT * FROM $TABLE WHERE is_removed=0 AND (is_custom=1 OR source NOT LIKE '%Radio Browser%') ORDER BY last_checked_at ASC LIMIT ?",
             arrayOf(limit.coerceIn(1, 3000).toString())
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) add(cursor.toStation())
             }
+        }
+    }
+
+
+    /**
+     * Applies the upstream Radio Browser daily health snapshot to every matching local row.
+     * This avoids requesting each station UUID individually.
+     */
+    fun updateRadioBrowserHealth(brokenStationIds: Set<String>, checkedAt: Long) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("CREATE TEMP TABLE IF NOT EXISTS tmp_broken_station_ids (station_id TEXT PRIMARY KEY)")
+            db.delete("tmp_broken_station_ids", null, null)
+            brokenStationIds.forEach { id ->
+                val values = ContentValues().apply { put("station_id", id) }
+                db.insertWithOnConflict(
+                    "tmp_broken_station_ids",
+                    null,
+                    values,
+                    SQLiteDatabase.CONFLICT_IGNORE
+                )
+            }
+
+            db.execSQL(
+                """
+                UPDATE $TABLE
+                SET health_working=0,
+                    failed_since=CASE
+                        WHEN health_working=0 AND failed_since>0 THEN failed_since
+                        ELSE ?
+                    END,
+                    last_checked_at=?
+                WHERE is_removed=0
+                  AND source LIKE '%Radio Browser%'
+                  AND station_id IN (SELECT station_id FROM tmp_broken_station_ids)
+                """.trimIndent(),
+                arrayOf(checkedAt, checkedAt)
+            )
+            db.execSQL(
+                """
+                UPDATE $TABLE
+                SET health_working=1, failed_since=0, last_checked_at=?
+                WHERE is_removed=0
+                  AND source LIKE '%Radio Browser%'
+                  AND station_id NOT IN (SELECT station_id FROM tmp_broken_station_ids)
+                """.trimIndent(),
+                arrayOf(checkedAt)
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
