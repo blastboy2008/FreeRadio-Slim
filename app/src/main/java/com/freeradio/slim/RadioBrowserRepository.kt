@@ -52,25 +52,30 @@ class RadioBrowserRepository {
         val displayLocale = if (language == "en") Locale.ENGLISH else Locale("ru")
         val countryMap = LinkedHashMap<String, RadioCountry>()
 
-        val request = Request.Builder()
-            .url("$base/countrycodes?order=stationcount&reverse=true&limit=1000")
-            .header("User-Agent", "FreeRadio-Slim/1.2")
-            .build()
-        client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) error("Country list unavailable: HTTP ${response.code}")
-            val array = JSONArray(response.body?.string().orEmpty())
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val code = item.optString("name").uppercase(Locale.ROOT)
-                if (code.length != 2) continue
-                val name = Locale("", code).getDisplayCountry(displayLocale).ifBlank { code }
-                countryMap[code] = RadioCountry(
-                    code = code,
-                    name = name,
-                    stationCount = item.optInt("stationcount", 0),
-                    playlistUrl = null
-                )
+        try {
+            val request = Request.Builder()
+                .url("$base/countrycodes?order=stationcount&reverse=true&limit=1000")
+                .header("User-Agent", "FreeRadio-Slim/1.2")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) {
+                    val array = JSONArray(response.body?.string().orEmpty())
+                    for (index in 0 until array.length()) {
+                        val item = array.optJSONObject(index) ?: continue
+                        val code = item.optString("name").uppercase(Locale.ROOT)
+                        if (code.length != 2) continue
+                        val name = Locale("", code).getDisplayCountry(displayLocale).ifBlank { code }
+                        countryMap[code] = RadioCountry(
+                            code = code,
+                            name = name,
+                            stationCount = item.optInt("stationcount", 0),
+                            playlistUrl = null
+                        )
+                    }
+                }
             }
+        } catch (_: Exception) {
+            // Continue with country lists from the external playlist index and IPRD summary.
         }
 
         loadPlaylistIndex().filter { it.type == "country" }.forEach { entry ->
