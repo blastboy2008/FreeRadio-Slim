@@ -5,14 +5,13 @@ on:
   push:
     branches: [main]
     paths:
-      - 'FreeRadio-Slim-source.zip'
+      - 'app/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
       - '.github/workflows/android-apk.yml'
 
 permissions:
   contents: read
-
-env:
-  ANDROID_PROJECT_DIR: source/FreeRadio-Slim
 
 jobs:
   build:
@@ -27,7 +26,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
@@ -40,16 +38,13 @@ jobs:
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Extract Android project
-        run: unzip -q FreeRadio-Slim-source.zip -d source
+      - name: Build debug APK
+        run: gradle --no-daemon :app:assembleDebug
 
-      - name: Build APK
-        run: gradle --no-daemon -p "$ANDROID_PROJECT_DIR" :app:assembleDebug
-
-      - name: Upload debug APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: FreeRadio-Slim-debug-apk
-          path: source/FreeRadio-Slim/app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
