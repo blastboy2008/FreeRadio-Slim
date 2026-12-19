@@ -179,7 +179,7 @@ class RadioCatalogDatabase private constructor(context: Context) :
                     END,
                     last_checked_at=?
                 WHERE is_removed=0
-                  AND source LIKE '%Radio Browser%'
+                  AND is_custom=0 AND source LIKE '%Radio Browser%'
                   AND station_id IN (SELECT station_id FROM tmp_broken_station_ids)
                 """.trimIndent(),
                 arrayOf(checkedAt, checkedAt)
@@ -189,7 +189,7 @@ class RadioCatalogDatabase private constructor(context: Context) :
                 UPDATE $TABLE
                 SET health_working=1, failed_since=0, last_checked_at=?
                 WHERE is_removed=0
-                  AND source LIKE '%Radio Browser%'
+                  AND is_custom=0 AND source LIKE '%Radio Browser%'
                   AND station_id NOT IN (SELECT station_id FROM tmp_broken_station_ids)
                 """.trimIndent(),
                 arrayOf(checkedAt)
