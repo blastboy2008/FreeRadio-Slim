@@ -320,12 +320,11 @@ class RadioBrowserRepository {
                     val name = pendingName ?: line.substringAfterLast('/').ifBlank { "Radio" }
                     val tags = pendingTags
                     val countryForStation = countryName.ifBlank {
-                        if (!groupIsGenre) Regex("""group-title=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
-                            .find(text.substringBefore(line).substringAfterLast("\n#EXTINF"))?.groupValues?.getOrNull(1).orEmpty()
-                        else ""
+                        if (!groupIsGenre) pendingGroup else ""
                     }
+                    val detectedCountryCode = countryCode ?: if (!groupIsGenre) countryCodeFromName(pendingGroup) else ""
                     result += Station(
-                        id = "stream:${line.hashCode()}",
+                        id = "stream:${line.trim().lowercase(Locale.ROOT).hashCode()}",
                         name = name,
                         url = line,
                         genre = tags.firstOrNull().orEmpty(),
