@@ -69,7 +69,8 @@ private val russianStrings = mapOf(
     "untitled" to "Без названия",
     "unknown_artist" to "Неизвестный исполнитель",
     "load_more" to "Загрузить ещё",
-    "catalog_loading_background" to "Каталог загружается в фоне. Станции появятся здесь автоматически."
+    "catalog_loading_background" to "Каталог загружается в фоне. Станции появятся здесь автоматически.",
+    "tracks_min_duration" to "Показываются только аудиозаписи длительностью от 60 секунд."
 )
 
 private val englishStrings = mapOf(
@@ -141,7 +142,8 @@ private val englishStrings = mapOf(
     "untitled" to "Untitled",
     "unknown_artist" to "Unknown artist",
     "load_more" to "Load more",
-    "catalog_loading_background" to "The catalogue is loading in the background. Stations will appear here automatically."
+    "catalog_loading_background" to "The catalogue is loading in the background. Stations will appear here automatically.",
+    "tracks_min_duration" to "Only audio files that are at least 60 seconds long are shown."
 )
 
 fun tr(language: String, key: String, vararg values: Pair<String, String>): String {
