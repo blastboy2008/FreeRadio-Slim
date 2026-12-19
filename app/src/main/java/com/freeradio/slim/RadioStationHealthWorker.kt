@@ -68,7 +68,7 @@ object RadioStationStore {
         saveKnownStations(context, merged.values.toList().takeLast(1500))
     }
 
-    fun readCustomStations(context: Context): List<Station> = readStationArray(context, CUSTOM_STATIONS)
+    fun readCustomStations(context: Context): List<Station> = readStationArray(context, CUSTOM_STATIONS).map { it.copy(isCustom = true) }
 
     fun saveCustomStations(context: Context, stations: List<Station>) {
         val safe = stations.map { it.copy(isCustom = true) }
