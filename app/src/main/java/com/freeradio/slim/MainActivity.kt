@@ -104,7 +104,6 @@ private fun FreeRadioApp(context: Context) {
 
     DisposableEffect(context) {
         val token = SessionToken(context, ComponentName(context, RadioPlaybackService::class.java))
-ponentName(context, RadioPlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
         future.addListener({ controller = future.get() }, MoreExecutors.directExecutor())
         onDispose { MediaController.releaseFuture(future); executor.shutdown() }
