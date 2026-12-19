@@ -89,18 +89,21 @@ private fun FreeRadioApp(context: Context) {
     var selectedCountry by remember { mutableStateOf<RadioCountry?>(null) }
     var countryDialogOpen by remember { mutableStateOf(false) }
     var countrySearch by remember { mutableStateOf("") }
-    var selectedGenre by remember { mutableStateOf("") }
-    var search by remember { mutableStateOf("") }
+    var selectedGenre by remember { mutableStateOf(prefs.getString("selected_genre", "") ?: "") }
+    var search by remember { mutableStateOf(prefs.getString("station_search", "") ?: "") }
     var current by remember { mutableStateOf<Station?>(null) }
     var favorites by remember { mutableStateOf(RadioStationStore.readFavorites(context)) }
     var customStations by remember { mutableStateOf(RadioStationStore.readCustomStations(context)) }
     var health by remember { mutableStateOf(RadioStationStore.readHealth(context)) }
-    var showMine by remember { mutableStateOf(false) }
+    var showMine by remember { mutableStateOf(prefs.getBoolean("show_my_stations", false)) }
     var showAddDialog by remember { mutableStateOf(false) }
-    var tab by remember { mutableStateOf("radio") }
+    var tab by remember { mutableStateOf(prefs.getString("selected_tab", "radio") ?: "radio") }
     var status by remember { mutableStateOf(tr(language, "loading")) }
     var controller by remember { mutableStateOf<MediaController?>(null) }
-    val genres = remember(language) { repo.genres(language) }
+    var genres by remember { mutableStateOf(repo.genres(language)) }
+    var nextCatalogOffset by remember { mutableIntStateOf(0) }
+    var canLoadMore by remember { mutableStateOf(false) }
+    var loadingMore by remember { mutableStateOf(false) }
 
     val importPlaylist = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -119,6 +122,7 @@ private fun FreeRadioApp(context: Context) {
                         customStations = (customStations + imported).distinctBy { it.url }
                         RadioStationStore.saveCustomStations(context, customStations)
                         showMine = true
+                        prefs.edit().putBoolean("show_my_stations", true).apply()
                         status = tr(language, "playlist_imported", "count" to imported.size.toString())
                     }
                 } catch (error: Exception) {
@@ -150,21 +154,66 @@ private fun FreeRadioApp(context: Context) {
         executor.execute {
             try {
                 val removedIds = RadioStationStore.readRemovedStationIds(context)
-                val result = repo.loadStations(
-                    genre = genreTag.takeIf { it.isNotBlank() },
+                val batch = repo.loadExpandedCatalog(
+                    genreId = genreTag.takeIf { it.isNotBlank() },
                     search = searchText,
-                    countryCode = countryCode
-                ).filterNot { it.id in removedIds }
+                    countryCode = countryCode,
+                    language = locale,
+                    offset = 0,
+                    initialPages = 3
+                )
+                val result = batch.stations.filterNot { it.id in removedIds }
                 RadioStationStore.mergeKnownStations(context, result)
                 val savedStations = RadioStationStore.readKnownStations(context)
                 scope.launch {
                     knownStations = savedStations
                     stations = result
+                    nextCatalogOffset = batch.nextOffset
+                    canLoadMore = batch.hasMore
+                    loadingMore = false
                     health = RadioStationStore.readHealth(context)
                     status = tr(locale, "found_stations", "count" to result.size.toString())
                 }
             } catch (error: Exception) {
                 scope.launch {
+                    loadingMore = false
+                    status = tr(locale, "catalog_error", "error" to (error.message ?: ""))
+                }
+            }
+        }
+    }
+
+    fun loadMoreCatalog() {
+        if (loadingMore || !canLoadMore) return
+        loadingMore = true
+        val genreTag = selectedGenre
+        val searchText = search
+        val countryCode = selectedCountry?.code
+        val locale = language
+        val offset = nextCatalogOffset
+        executor.execute {
+            try {
+                val removedIds = RadioStationStore.readRemovedStationIds(context)
+                val page = repo.loadMoreStations(
+                    genreId = genreTag.takeIf { it.isNotBlank() },
+                    search = searchText,
+                    countryCode = countryCode,
+                    offset = offset
+                ).filterNot { it.id in removedIds }
+                RadioStationStore.mergeKnownStations(context, page)
+                val savedStations = RadioStationStore.readKnownStations(context)
+                scope.launch {
+                    val merged = (stations + page).distinctBy { it.url.trim().lowercase() }
+                    stations = merged
+                    knownStations = savedStations
+                    nextCatalogOffset = offset + page.size
+                    canLoadMore = page.size == 100
+                    loadingMore = false
+                    status = tr(locale, "found_stations", "count" to merged.size.toString())
+                }
+            } catch (error: Exception) {
+                scope.launch {
+                    loadingMore = false
                     status = tr(locale, "catalog_error", "error" to (error.message ?: ""))
                 }
             }
@@ -176,9 +225,12 @@ private fun FreeRadioApp(context: Context) {
         executor.execute {
             try {
                 val loaded = repo.loadCountries(locale)
+                val loadedGenres = repo.loadGenreOptions(locale)
                 scope.launch {
                     countries = loaded
-                    selectedCountry = selectedCountryCode.takeIf { it.isNotBlank() }?.let { code -> loaded.firstOrNull { it.code == code } }
+                    genres = loadedGenres
+                    selectedCountry = selectedCountryCode.takeIf { it.isNotBlank() }
+                        ?.let { code -> loaded.firstOrNull { it.code == code } }
                 }
             } catch (error: Exception) {
                 scope.launch {
@@ -261,7 +313,7 @@ private fun FreeRadioApp(context: Context) {
                     "radio" -> {
                         OutlinedTextField(
                             value = search,
-                            onValueChange = { search = it },
+                            onValueChange = { search = it; prefs.edit().putString("station_search", it).apply() },
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = { Text(tr(language, "search")) },
                             leadingIcon = { Icon(Icons.Default.Search, null) },
@@ -276,12 +328,12 @@ private fun FreeRadioApp(context: Context) {
                         ) {
                             FilterChip(
                                 selected = !showMine,
-                                onClick = { showMine = false },
+                                onClick = { showMine = false; prefs.edit().putBoolean("show_my_stations", false).apply() },
                                 label = { Text(tr(language, "catalog")) }
                             )
                             FilterChip(
                                 selected = showMine,
-                                onClick = { showMine = true },
+                                onClick = { showMine = true; prefs.edit().putBoolean("show_my_stations", true).apply() },
                                 label = { Text(tr(language, "my_stations")) }
                             )
                             Spacer(Modifier.weight(1f))
@@ -314,7 +366,7 @@ private fun FreeRadioApp(context: Context) {
                                 items(genres, key = { it.tag }) { genre ->
                                     FilterChip(
                                         selected = selectedGenre == genre.tag,
-                                        onClick = { selectedGenre = genre.tag },
+                                        onClick = { selectedGenre = genre.tag; prefs.edit().putString("selected_genre", genre.tag).apply() },
                                         label = { Text(genre.label) }
                                     )
                                 }
@@ -353,7 +405,10 @@ private fun FreeRadioApp(context: Context) {
                             onFavorite = { station ->
                                 favorites = if (station.id in favorites) favorites - station.id else favorites + station.id
                                 RadioStationStore.saveFavorites(context, favorites)
-                            }
+                            },
+                            onLoadMore = if (!showMine && canLoadMore) ({ loadMoreCatalog() }) else null,
+                            isLoadingMore = loadingMore,
+                            loadMoreLabel = tr(language, "load_more")
                         )
 
                         if (showMine && customStations.isEmpty()) {
@@ -363,7 +418,7 @@ private fun FreeRadioApp(context: Context) {
 
                     "favorites" -> {
                         val favoriteStations = (knownStations + stations + customStations)
-                            .distinctBy { it.id }
+                            .distinctBy { it.url.trim().lowercase() }
                             .filter { it.id in favorites }
                         StationList(
                             stations = favoriteStations,
@@ -407,6 +462,7 @@ private fun FreeRadioApp(context: Context) {
                             RadioStationStore.saveCustomStations(context, customStations)
                             knownStations = RadioStationStore.readKnownStations(context)
                             showMine = true
+                            prefs.edit().putBoolean("show_my_stations", true).apply()
                             showAddDialog = false
                         }
                     )
@@ -488,7 +544,10 @@ private fun StationList(
     health: Map<String, StationHealth>,
     language: String,
     onPlay: (Station) -> Unit,
-    onFavorite: (Station) -> Unit
+    onFavorite: (Station) -> Unit,
+    onLoadMore: (() -> Unit)? = null,
+    isLoadingMore: Boolean = false,
+    loadMoreLabel: String = ""
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         items(stations, key = { it.id }) { station ->
@@ -522,7 +581,8 @@ private fun StationList(
                             listOf(
                                 station.country,
                                 station.genre,
-                                if (station.bitrate > 0) "${station.bitrate} kbps" else ""
+                                if (station.bitrate > 0) "${station.bitrate} kbps" else "",
+                                station.source
                             ).filter { it.isNotBlank() }.joinToString(" • "),
                             color = if (isOffline) Color(0xFF999FA8) else AppMuted,
                             style = MaterialTheme.typography.labelSmall,
@@ -542,6 +602,21 @@ private fun StationList(
                             tr(language, "favorite"),
                             tint = if (station.id in favorites) AppAccent else AppMuted
                         )
+                    }
+                }
+            }
+        }
+        if (onLoadMore != null) {
+            item(key = "load-more-catalog") {
+                TextButton(
+                    onClick = onLoadMore,
+                    enabled = !isLoadingMore,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isLoadingMore) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text(loadMoreLabel)
                     }
                 }
             }
@@ -676,23 +751,27 @@ private fun LocalMusicScreen(
                 MediaStore.Audio.Media._ID,
                 MediaStore.Audio.Media.TITLE,
                 MediaStore.Audio.Media.ARTIST,
-                MediaStore.Audio.Media.ALBUM
+                MediaStore.Audio.Media.ALBUM,
+                MediaStore.Audio.Media.DURATION
             )
             context.contentResolver.query(
                 collection,
                 projection,
-                "${MediaStore.Audio.Media.IS_MUSIC}=1",
+                "${MediaStore.Audio.Media.IS_MUSIC}=1 AND ${MediaStore.Audio.Media.DURATION}>=60000",
                 null,
                 "${MediaStore.Audio.Media.TITLE} ASC"
             )?.use { cursor ->
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(0)
+                    val duration = cursor.getLong(4)
+                    if (duration < 60_000L) continue
                     val uri = android.content.ContentUris.withAppendedId(collection, id).toString()
                     list += TrackFile(
                         uri = uri,
                         title = cursor.getString(1) ?: tr(language, "untitled"),
                         artist = cursor.getString(2) ?: tr(language, "unknown_artist"),
-                        album = cursor.getString(3) ?: ""
+                        album = cursor.getString(3) ?: "",
+                        durationMs = duration
                     )
                 }
             }
@@ -727,8 +806,11 @@ private fun SettingsScreen(
     language: String,
     onLanguageChanged: (String) -> Unit
 ) {
-    var buffer by remember { mutableFloatStateOf(5f) }
-    var bass by remember { mutableFloatStateOf(0f) }
+    val settingsPrefs = remember(context) {
+        context.getSharedPreferences(RadioStationStore.PREFS, Context.MODE_PRIVATE)
+    }
+    var buffer by remember(settingsPrefs) { mutableFloatStateOf(settingsPrefs.getFloat("buffer_seconds", 5f)) }
+    var bass by remember(settingsPrefs) { mutableFloatStateOf(settingsPrefs.getFloat("bass_boost", 0f)) }
     var updateMessage by remember { mutableStateOf(tr(language, "updates")) }
     var updateInfo by remember { mutableStateOf<AppUpdate?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -753,9 +835,9 @@ private fun SettingsScreen(
         Divider(color = Color(0xFF30343D))
         Text(tr(language, "settings_sound"), style = MaterialTheme.typography.titleLarge)
         Text(tr(language, "target_buffer", "seconds" to buffer.toInt().toString()))
-        Slider(value = buffer, onValueChange = { buffer = it }, valueRange = 5f..60f, steps = 1)
+        Slider(value = buffer, onValueChange = { buffer = it; settingsPrefs.edit().putFloat("buffer_seconds", it).apply() }, valueRange = 5f..60f, steps = 1)
         Text(tr(language, "bass_boost"))
-        Slider(value = bass, onValueChange = { bass = it }, valueRange = 0f..100f)
+        Slider(value = bass, onValueChange = { bass = it; settingsPrefs.edit().putFloat("bass_boost", it).apply() }, valueRange = 0f..100f)
         Text(tr(language, "eq_note"), color = AppMuted)
         Text(tr(language, "buffer_note"), color = AppMuted)
 
