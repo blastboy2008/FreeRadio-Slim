@@ -280,7 +280,7 @@ private fun FreeRadioApp(context: Context) {
                     navItems.forEach { (key, icon) ->
                         NavigationBarItem(
                             selected = tab == key,
-                            onClick = { tab = key },
+                            onClick = { tab = key; prefs.edit().putString("selected_tab", key).apply() },
                             icon = { Icon(icon, null) },
                             label = { Text(tr(language, key)) }
                         )
