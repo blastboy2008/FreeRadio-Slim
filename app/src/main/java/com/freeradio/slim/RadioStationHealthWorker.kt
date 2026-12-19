@@ -21,13 +21,13 @@ import java.util.concurrent.TimeUnit
 
 object RadioStationStore {
     const val PREFS = "freeradio_user_data"
-    private const val KNOWN_STATIONS = "known_stations"
-    private const val STATION_HEALTH = "station_health"
     private const val CUSTOM_STATIONS = "custom_stations"
     private const val FAVORITES = "favorites"
     private const val REMOVED_STATIONS = "removed_station_ids"
+    private const val LEGACY_MIGRATED = "legacy_catalog_migrated"
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun database(context: Context) = RadioCatalogDatabase.get(context)
 
     fun stationToJson(station: Station) = JSONObject()
         .put("id", station.id)
@@ -42,6 +42,8 @@ object RadioStationStore {
         .put("isCustom", station.isCustom)
         .put("genreTags", JSONArray(station.genreTags))
         .put("source", station.source)
+        .put("changeUuid", station.changeUuid)
+        .put("lastChangeTime", station.lastChangeTime)
 
     fun stationFromJson(item: JSONObject): Station = Station(
         id = item.optString("id"),
@@ -57,49 +59,53 @@ object RadioStationStore {
         genreTags = item.optJSONArray("genreTags")?.let { array ->
             (0 until array.length()).mapNotNull { array.optString(it).takeIf { tag -> tag.isNotBlank() } }
         } ?: emptyList(),
-        source = item.optString("source", "Radio Browser")
+        source = item.optString("source", "Radio Browser"),
+        changeUuid = item.optString("changeUuid"),
+        lastChangeTime = item.optString("lastChangeTime")
     )
 
-    fun readKnownStations(context: Context): List<Station> = readStationArray(context, KNOWN_STATIONS)
+    private fun migrateLegacyCatalog(context: Context) {
+        val preferences = prefs(context)
+        if (preferences.getBoolean(LEGACY_MIGRATED, false)) return
+        val legacy = readStationArray(context, "known_stations")
+        if (legacy.isNotEmpty()) database(context).upsertStations(legacy)
+        preferences.edit().putBoolean(LEGACY_MIGRATED, true).apply()
+    }
+
+    fun readKnownStations(context: Context): List<Station> {
+        migrateLegacyCatalog(context)
+        return database(context).queryStations(limit = 5000, offset = 0)
+    }
+
+    fun readStationsByIds(context: Context, ids: Set<String>): List<Station> {
+        migrateLegacyCatalog(context)
+        return database(context).queryStationsByIds(ids)
+    }
+
+    fun readStationsForHealth(context: Context, limit: Int = 300): List<Station> {
+        migrateLegacyCatalog(context)
+        return database(context).queryStationsForHealth(limit)
+    }
 
     fun saveKnownStations(context: Context, stations: List<Station>) {
-        val array = JSONArray()
-        stations.forEach { array.put(stationToJson(it)) }
-        prefs(context).edit().putString(KNOWN_STATIONS, array.toString()).apply()
+        migrateLegacyCatalog(context)
+        database(context).upsertStations(stations)
     }
 
     fun mergeKnownStations(context: Context, incoming: List<Station>) {
-        val merged = LinkedHashMap<String, Station>()
-        (readKnownStations(context) + incoming).forEach { station ->
-            val key = station.url.trim().lowercase(java.util.Locale.ROOT)
-            val old = merged[key]
-            merged[key] = if (old == null) {
-                station
-            } else {
-                val preferred = if (
-                    !old.id.matches(Regex("(?i)[0-9a-f-]{36}")) &&
-                    station.id.matches(Regex("(?i)[0-9a-f-]{36}"))
-                ) station else old
-                preferred.copy(
-                    genreTags = (old.genreTags + station.genreTags).distinct(),
-                    genre = preferred.genre.ifBlank { old.genre.ifBlank { station.genre } },
-                    country = preferred.country.ifBlank { old.country.ifBlank { station.country } },
-                    countryCode = preferred.countryCode.ifBlank { old.countryCode.ifBlank { station.countryCode } },
-                    bitrate = if (preferred.bitrate > 0) preferred.bitrate else maxOf(old.bitrate, station.bitrate),
-                    source = listOf(old.source, station.source).distinct().joinToString(" + ")
-                )
-            }
-        }
-        saveKnownStations(context, merged.values.toList().takeLast(5000))
+        migrateLegacyCatalog(context)
+        database(context).upsertStations(incoming)
     }
 
-    fun readCustomStations(context: Context): List<Station> = readStationArray(context, CUSTOM_STATIONS).map { it.copy(isCustom = true) }
+    fun readCustomStations(context: Context): List<Station> =
+        readStationArray(context, CUSTOM_STATIONS).map { it.copy(isCustom = true) }
 
     fun saveCustomStations(context: Context, stations: List<Station>) {
         val safe = stations.map { it.copy(isCustom = true) }
         val array = JSONArray()
         safe.forEach { array.put(stationToJson(it)) }
         prefs(context).edit().putString(CUSTOM_STATIONS, array.toString()).apply()
+
         val restoredIds = readRemovedStationIds(context) - safe.map { it.id }.toSet()
         prefs(context).edit().putStringSet(REMOVED_STATIONS, restoredIds).apply()
         mergeKnownStations(context, safe)
@@ -115,47 +121,26 @@ object RadioStationStore {
         prefs(context).edit().putStringSet(FAVORITES, favorites).apply()
     }
 
-    fun readHealth(context: Context): Map<String, StationHealth> {
-        val raw = prefs(context).getString(STATION_HEALTH, "{}") ?: "{}"
-        return try {
-            val json = JSONObject(raw)
-            buildMap {
-                val keys = json.keys()
-                while (keys.hasNext()) {
-                    val id = keys.next()
-                    val item = json.optJSONObject(id) ?: continue
-                    put(id, StationHealth(
-                        working = item.optBoolean("working", true),
-                        failedSince = item.optLong("failedSince", 0L),
-                        lastCheckedAt = item.optLong("lastCheckedAt", 0L)
-                    ))
-                }
-            }
-        } catch (_: Exception) {
-            emptyMap()
-        }
-    }
+    fun readHealth(context: Context): Map<String, StationHealth> =
+        database(context).readHealth()
+
+    fun readHealth(context: Context, stationIds: Set<String>): Map<String, StationHealth> =
+        database(context).readHealth(stationIds)
 
     fun saveHealth(context: Context, health: Map<String, StationHealth>) {
-        val json = JSONObject()
-        health.forEach { (id, state) ->
-            json.put(id, JSONObject()
-                .put("working", state.working)
-                .put("failedSince", state.failedSince)
-                .put("lastCheckedAt", state.lastCheckedAt))
-        }
-        prefs(context).edit().putString(STATION_HEALTH, json.toString()).apply()
+        database(context).saveHealth(health)
     }
 
     fun removeStations(context: Context, ids: Set<String>) {
         if (ids.isEmpty()) return
         val removedIds = readRemovedStationIds(context) + ids
         prefs(context).edit().putStringSet(REMOVED_STATIONS, removedIds).apply()
-        saveKnownStations(context, readKnownStations(context).filterNot { it.id in ids })
-        saveCustomStationsWithoutMerging(context, readCustomStations(context).filterNot { it.id in ids })
+        database(context).removeStationIds(ids)
+        saveCustomStationsWithoutMerging(
+            context,
+            readCustomStations(context).filterNot { it.id in ids }
+        )
         saveFavorites(context, readFavorites(context) - ids)
-        val nextHealth = readHealth(context).filterKeys { it !in ids }
-        saveHealth(context, nextHealth)
     }
 
     private fun saveCustomStationsWithoutMerging(context: Context, stations: List<Station>) {
