@@ -27,6 +27,96 @@ class RadioBrowserRepository {
     private val iprdBase = "https://raw.githubusercontent.com/iprd-org/iprd/main/docs/site_data"
     @Volatile private var playlistIndexCache: List<PlaylistEntry>? = null
 
+    /**
+     * Loads a page of the complete currently-working Radio Browser catalogue.
+     * Radio Browser supports offset/limit paging and hidebroken=true.
+     */
+    fun loadInitialStationsPage(offset: Int, limit: Int = 5000): List<Station> {
+        val safeLimit = limit.coerceIn(1, 5000)
+        val url = "$base/stations?limit=$safeLimit&offset=" + offset.coerceAtLeast(0) + "&hidebroken=true&order=name"
+        return parseRadioBrowserArray(fetchJsonArray(url))
+    }
+
+    /** Returns the newest change UUID used as the incremental sync cursor. */
+    fun loadLatestChangeUuid(): String? {
+        val array = fetchJsonArray("$base/stations/lastchange?limit=1&order=lastchangetime&reverse=true")
+        return array.optJSONObject(0)?.optString("changeuuid")?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Returns station UUIDs changed after a saved change UUID and the last processed cursor.
+     * The caller can fetch the current records with loadStationsByUuids().
+     */
+    fun loadChangedStationUuids(lastChangeUuid: String, limit: Int = 5000): Pair<List<String>, String?> {
+        val url = "$base/stations/changed?lastchangeuuid=" + enc(lastChangeUuid) + "&limit=" + limit.coerceIn(1, 5000)
+        val array = fetchJsonArray(url)
+        val stationIds = linkedSetOf<String>()
+        var nextCursor: String? = null
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: continue
+            item.optString("stationuuid").takeIf { it.isNotBlank() }?.let(stationIds::add)
+            item.optString("changeuuid").takeIf { it.isNotBlank() }?.let { nextCursor = it }
+        }
+        return stationIds.toList() to nextCursor
+    }
+
+    fun loadStationsByUuids(stationUuids: List<String>): List<Station> {
+        if (stationUuids.isEmpty()) return emptyList()
+        val result = mutableListOf<Station>()
+        stationUuids.distinct().chunked(100).forEach { batch ->
+            val encoded = batch.joinToString(",")
+            val array = fetchJsonArray("$base/stations/byuuid?uuids=" + encoded)
+            result += parseRadioBrowserArray(array)
+        }
+        return result
+    }
+
+    /** One-time import of the IPRD all-stations M3U snapshot. */
+    fun loadIprdFullCatalog(): List<Station> = parseM3u(
+        text = fetchText("$iprdBase/all_stations.m3u"),
+        source = "IPRD",
+        countryCode = null,
+        countryName = "",
+        groupIsGenre = true
+    )
+
+    private fun fetchJsonArray(url: String): JSONArray {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "FreeRadio-Slim/1.3")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) error("Radio Browser HTTP " + response.code)
+            return JSONArray(response.body?.string().orEmpty())
+        }
+    }
+
+    private fun parseRadioBrowserArray(array: JSONArray): List<Station> {
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val stream = item.optString("url_resolved").ifBlank { item.optString("url") }
+            if (!isHttpUrl(stream)) return@mapNotNull null
+            val tags = item.optString("tags").split(',').map { it.trim() }.filter { it.isNotBlank() }
+            Station(
+                id = item.optString("stationuuid", "rb:" + stream.hashCode()),
+                name = item.optString("name", "Unnamed station"),
+                url = stream,
+                genre = tags.firstOrNull().orEmpty(),
+                country = item.optString("country"),
+                bitrate = item.optInt("bitrate", 0),
+                codec = item.optString("codec"),
+                countryCode = item.optString("countrycode").uppercase(Locale.ROOT),
+                lastCheckOk = if (item.has("lastcheckok")) item.optInt("lastcheckok") == 1 else null,
+                genreTags = tags,
+                source = "Radio Browser",
+                changeUuid = item.optString("changeuuid"),
+                lastChangeTime = item.optString("lastchangetime_iso8601").ifBlank {
+                    item.optString("lastchangetime")
+                }
+            )
+        }
+    }
+
     fun genres(language: String): List<GenreOption> {
         val static = listOf(
             "pop", "rock", "electronic", "edm", "jazz", "blues", "classical",
@@ -254,7 +344,9 @@ class RadioBrowserRepository {
                     countryCode = item.optString("countrycode").uppercase(Locale.ROOT),
                     lastCheckOk = if (item.has("lastcheckok")) item.optInt("lastcheckok") == 1 else null,
                     genreTags = tags,
-                    source = "Radio Browser"
+                    source = "Radio Browser",
+                    changeUuid = o.optString("changeuuid"),
+                    lastChangeTime = o.optString("lastchangetime_iso8601").ifBlank { o.optString("lastchangetime") }
                 )
             }
         }
