@@ -73,14 +73,22 @@ object RadioStationStore {
         (readKnownStations(context) + incoming).forEach { station ->
             val key = station.url.trim().lowercase(java.util.Locale.ROOT)
             val old = merged[key]
-            merged[key] = if (old == null) station else old.copy(
-                genreTags = (old.genreTags + station.genreTags).distinct(),
-                genre = old.genre.ifBlank { station.genre },
-                country = old.country.ifBlank { station.country },
-                countryCode = old.countryCode.ifBlank { station.countryCode },
-                bitrate = if (old.bitrate > 0) old.bitrate else station.bitrate,
-                source = listOf(old.source, station.source).distinct().joinToString(" + ")
-            )
+            merged[key] = if (old == null) {
+                station
+            } else {
+                val preferred = if (
+                    !old.id.matches(Regex("(?i)[0-9a-f-]{36}")) &&
+                    station.id.matches(Regex("(?i)[0-9a-f-]{36}"))
+                ) station else old
+                preferred.copy(
+                    genreTags = (old.genreTags + station.genreTags).distinct(),
+                    genre = preferred.genre.ifBlank { old.genre.ifBlank { station.genre } },
+                    country = preferred.country.ifBlank { old.country.ifBlank { station.country } },
+                    countryCode = preferred.countryCode.ifBlank { old.countryCode.ifBlank { station.countryCode } },
+                    bitrate = if (preferred.bitrate > 0) preferred.bitrate else maxOf(old.bitrate, station.bitrate),
+                    source = listOf(old.source, station.source).distinct().joinToString(" + ")
+                )
+            }
         }
         saveKnownStations(context, merged.values.toList().takeLast(5000))
     }
