@@ -67,7 +67,8 @@ private val russianStrings = mapOf(
     "imported_playlist" to "Импортированный плейлист",
     "refresh" to "Обновить",
     "untitled" to "Без названия",
-    "unknown_artist" to "Неизвестный исполнитель"
+    "unknown_artist" to "Неизвестный исполнитель",
+    "load_more" to "Загрузить ещё"
 )
 
 private val englishStrings = mapOf(
@@ -137,7 +138,8 @@ private val englishStrings = mapOf(
     "imported_playlist" to "Imported playlist",
     "refresh" to "Refresh",
     "untitled" to "Untitled",
-    "unknown_artist" to "Unknown artist"
+    "unknown_artist" to "Unknown artist",
+    "load_more" to "Load more"
 )
 
 fun tr(language: String, key: String, vararg values: Pair<String, String>): String {
