@@ -217,21 +217,12 @@ class RadioStationHealthWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
-            var stations = (RadioStationStore.readKnownStations(applicationContext) + RadioStationStore.readCustomStations(applicationContext))
-                .distinctBy { it.id }
-            if (stations.isEmpty()) {
-                val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
-                stations = RadioBrowserRepository().loadStations().filterNot { it.id in removedIds }
-                RadioStationStore.mergeKnownStations(applicationContext, stations)
-            } else {
-                RadioStationStore.mergeKnownStations(applicationContext, stations)
-            }
-            if (stations.isEmpty()) return@withContext Result.success()
+            val dueStations = RadioStationStore.readStationsForHealth(applicationContext, limit = 300)
+            if (dueStations.isEmpty()) return@withContext Result.success()
 
             val currentTime = System.currentTimeMillis()
-            val previousHealth = RadioStationStore.readHealth(applicationContext).toMutableMap()
-            // Check oldest/never-checked entries first; this limits direct probes on large imported lists.
-            val dueStations = stations.sortedBy { previousHealth[it.id]?.lastCheckedAt ?: 0L }.take(100)
+            val dueIds = dueStations.map { it.id }.toSet()
+            val previousHealth = RadioStationStore.readHealth(applicationContext, dueIds).toMutableMap()
             val radioBrowserStations = dueStations.filter { it.id.matches(Regex("(?i)[0-9a-f-]{36}")) }
             val currentStatus = loadRadioBrowserStatus(radioBrowserStations)
                 ?: return@withContext Result.retry()
