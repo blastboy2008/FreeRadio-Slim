@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.MoreExecutors
@@ -69,6 +70,7 @@ class MainActivity : ComponentActivity() {
         }
 
         RadioHealthScheduler.schedule(this)
+        RadioCatalogSyncScheduler.schedule(this)
         startService(Intent(this, RadioPlaybackService::class.java))
         setContent { FreeRadioApp(this) }
     }
@@ -83,7 +85,7 @@ private fun FreeRadioApp(context: Context) {
 
     var language by remember { mutableStateOf(prefs.getString("language", "ru") ?: "ru") }
     var stations by remember { mutableStateOf<List<Station>>(emptyList()) }
-    var knownStations by remember { mutableStateOf(RadioStationStore.readKnownStations(context)) }
+    var knownStations by remember { mutableStateOf(RadioStationStore.readStationsByIds(context, RadioStationStore.readFavorites(context))) }
     var countries by remember { mutableStateOf<List<RadioCountry>>(emptyList()) }
     var selectedCountryCode by remember { mutableStateOf(prefs.getString("selected_country_code", "") ?: "") }
     var selectedCountry by remember { mutableStateOf<RadioCountry?>(null) }
@@ -92,6 +94,8 @@ private fun FreeRadioApp(context: Context) {
     var selectedGenre by remember { mutableStateOf(prefs.getString("selected_genre", "") ?: "") }
     var search by remember { mutableStateOf(prefs.getString("station_search", "") ?: "") }
     var current by remember { mutableStateOf<Station?>(null) }
+    var liveTrackTitle by remember { mutableStateOf("") }
+    var liveTrackArtist by remember { mutableStateOf("") }
     var favorites by remember { mutableStateOf(RadioStationStore.readFavorites(context)) }
     var customStations by remember { mutableStateOf(RadioStationStore.readCustomStations(context)) }
     var health by remember { mutableStateOf(RadioStationStore.readHealth(context)) }
@@ -104,6 +108,7 @@ private fun FreeRadioApp(context: Context) {
     var nextCatalogOffset by remember { mutableIntStateOf(0) }
     var canLoadMore by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
+    var catalogTotalCount by remember { mutableIntStateOf(0) }
 
     val importPlaylist = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -123,6 +128,7 @@ private fun FreeRadioApp(context: Context) {
                         RadioStationStore.saveCustomStations(context, customStations)
                         showMine = true
                         prefs.edit().putBoolean("show_my_stations", true).apply()
+                        knownStations = RadioStationStore.readStationsByIds(context, favorites)
                         status = tr(language, "playlist_imported", "count" to imported.size.toString())
                     }
                 } catch (error: Exception) {
@@ -145,34 +151,84 @@ private fun FreeRadioApp(context: Context) {
         }
     }
 
+    DisposableEffect(controller) {
+        val mediaController = controller
+        if (mediaController == null) {
+            onDispose { }
+        } else {
+            val listener = object : Player.Listener {
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    liveTrackTitle = mediaItem?.mediaMetadata?.title?.toString().orEmpty()
+                    liveTrackArtist = mediaItem?.mediaMetadata?.artist?.toString().orEmpty()
+                    val mediaId = mediaItem?.mediaId.orEmpty()
+                    if (mediaId.isNotBlank()) {
+                        scope.launch {
+                            val found = withContext(Dispatchers.IO) {
+                                RadioStationStore.readStationsByIds(context, setOf(mediaId)).firstOrNull()
+                            }
+                            if (found != null) current = found
+                        }
+                    }
+                }
+
+                override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                    liveTrackTitle = mediaMetadata.title?.toString().orEmpty()
+                    liveTrackArtist = mediaMetadata.artist?.toString().orEmpty()
+                }
+            }
+            mediaController.addListener(listener)
+            onDispose { mediaController.removeListener(listener) }
+        }
+    }
+
     fun refreshCatalog() {
-        status = tr(language, "refreshing")
-        val genreTag = selectedGenre
+        status = tr(language, "loading")
+        val genreTag = selectedGenre.takeIf { it.isNotBlank() }
         val searchText = search
-        val countryCode = selectedCountry?.code
+        val countryCode = selectedCountryCode.takeIf { it.isNotBlank() }
+        val useCustom = showMine
         val locale = language
         executor.execute {
             try {
+                val database = RadioCatalogDatabase.get(context)
                 val removedIds = RadioStationStore.readRemovedStationIds(context)
-                val batch = repo.loadExpandedCatalog(
-                    genreId = genreTag.takeIf { it.isNotBlank() },
-                    search = searchText,
-                    countryCode = countryCode,
-                    language = locale,
-                    offset = 0,
-                    initialPages = 3
-                )
-                val result = batch.stations.filterNot { it.id in removedIds }
-                RadioStationStore.mergeKnownStations(context, result)
-                val savedStations = RadioStationStore.readKnownStations(context)
+                val total = if (useCustom) {
+                    customStations.count {
+                        searchText.isBlank() || it.name.contains(searchText, true) || it.url.contains(searchText, true)
+                    }
+                } else {
+                    database.countStations(countryCode, genreTag, searchText)
+                }
+                val result = if (useCustom) {
+                    customStations.filterNot { it.id in removedIds }
+                        .filter {
+                            searchText.isBlank() || it.name.contains(searchText, true) || it.url.contains(searchText, true)
+                        }
+                        .take(100)
+                } else {
+                    database.queryStations(
+                        countryCode = countryCode,
+                        genreTag = genreTag,
+                        search = searchText,
+                        offset = 0,
+                        limit = 100
+                    ).filterNot { it.id in removedIds }
+                }
+                val savedFavorites = RadioStationStore.readStationsByIds(context, favorites)
+                val states = RadioStationStore.readHealth(context, result.map { it.id }.toSet())
                 scope.launch {
-                    knownStations = savedStations
                     stations = result
-                    nextCatalogOffset = batch.nextOffset
-                    canLoadMore = batch.hasMore
+                    knownStations = savedFavorites
+                    health = states
+                    catalogTotalCount = total
+                    nextCatalogOffset = result.size
+                    canLoadMore = !useCustom && result.size < total
                     loadingMore = false
-                    health = RadioStationStore.readHealth(context)
-                    status = tr(locale, "found_stations", "count" to result.size.toString())
+                    status = if (total == 0) {
+                        tr(locale, "catalog_loading_background")
+                    } else {
+                        tr(locale, "found_stations", "count" to total.toString())
+                    }
                 }
             } catch (error: Exception) {
                 scope.launch {
@@ -184,32 +240,32 @@ private fun FreeRadioApp(context: Context) {
     }
 
     fun loadMoreCatalog() {
-        if (loadingMore || !canLoadMore) return
+        if (loadingMore || !canLoadMore || showMine) return
         loadingMore = true
-        val genreTag = selectedGenre
+        val genreTag = selectedGenre.takeIf { it.isNotBlank() }
         val searchText = search
-        val countryCode = selectedCountry?.code
+        val countryCode = selectedCountryCode.takeIf { it.isNotBlank() }
         val locale = language
         val offset = nextCatalogOffset
         executor.execute {
             try {
+                val database = RadioCatalogDatabase.get(context)
                 val removedIds = RadioStationStore.readRemovedStationIds(context)
-                val page = repo.loadMoreStations(
-                    genreId = genreTag.takeIf { it.isNotBlank() },
-                    search = searchText,
+                val page = database.queryStations(
                     countryCode = countryCode,
-                    offset = offset
+                    genreTag = genreTag,
+                    search = searchText,
+                    offset = offset,
+                    limit = 100
                 ).filterNot { it.id in removedIds }
-                RadioStationStore.mergeKnownStations(context, page)
-                val savedStations = RadioStationStore.readKnownStations(context)
+                val newHealth = RadioStationStore.readHealth(context, page.map { it.id }.toSet())
                 scope.launch {
-                    val merged = (stations + page).distinctBy { it.url.trim().lowercase() }
-                    stations = merged
-                    knownStations = savedStations
-                    nextCatalogOffset = offset + page.size
-                    canLoadMore = page.size == 100
+                    stations = (stations + page).distinctBy { it.url.trim().lowercase() }
+                    health = health + newHealth
+                    nextCatalogOffset = stations.size
+                    canLoadMore = nextCatalogOffset < catalogTotalCount
                     loadingMore = false
-                    status = tr(locale, "found_stations", "count" to merged.size.toString())
+                    status = tr(locale, "found_stations", "count" to catalogTotalCount.toString())
                 }
             } catch (error: Exception) {
                 scope.launch {
@@ -219,6 +275,20 @@ private fun FreeRadioApp(context: Context) {
             }
         }
     }
+
+    fun playStationFromList(station: Station, stationList: List<Station>) {
+        current = station
+        liveTrackTitle = station.name
+        liveTrackArtist = station.country.ifBlank { station.genre }
+        val playlist = (stationList + station).distinctBy { it.url.trim().lowercase() }
+        val startIndex = playlist.indexOfFirst { it.url.trim().equals(station.url.trim(), true) }.coerceAtLeast(0)
+        controller?.let { mediaController ->
+            mediaController.setMediaItems(playlist.map { mediaItem(it) }, startIndex, 0L)
+            mediaController.prepare()
+            mediaController.play()
+        }
+    }
+
 
     LaunchedEffect(language) {
         val locale = language
@@ -240,7 +310,7 @@ private fun FreeRadioApp(context: Context) {
         }
     }
 
-    LaunchedEffect(selectedGenre, search, selectedCountry?.code) {
+    LaunchedEffect(selectedGenre, search, selectedCountryCode, showMine) {
         refreshCatalog()
     }
 
@@ -250,10 +320,11 @@ private fun FreeRadioApp(context: Context) {
             kotlinx.coroutines.delay(60_000)
             health = RadioStationStore.readHealth(context)
             customStations = RadioStationStore.readCustomStations(context)
-            knownStations = RadioStationStore.readKnownStations(context)
+            knownStations = RadioStationStore.readStationsByIds(context, favorites)
             val removedIds = RadioStationStore.readRemovedStationIds(context)
             stations = stations.filterNot { it.id in removedIds }
             favorites = RadioStationStore.readFavorites(context)
+            if (stations.isEmpty() || canLoadMore.not()) refreshCatalog()
         }
     }
 
@@ -304,7 +375,7 @@ private fun FreeRadioApp(context: Context) {
                         )
                         Text(tr(language, "subtitle"), color = AppMuted, style = MaterialTheme.typography.labelMedium)
                     }
-                    IconButton(onClick = { refreshCatalog() }) {
+                    IconButton(onClick = { RadioCatalogSyncScheduler.requestIncrementalSync(context); refreshCatalog() }) {
                         Icon(Icons.Default.Refresh, tr(language, "refresh"))
                     }
                 }
@@ -394,17 +465,11 @@ private fun FreeRadioApp(context: Context) {
                             favorites = favorites,
                             health = health,
                             language = language,
-                            onPlay = { station ->
-                                current = station
-                                controller?.let { mediaController ->
-                                    mediaController.setMediaItem(mediaItem(station))
-                                    mediaController.prepare()
-                                    mediaController.play()
-                                }
-                            },
+                            onPlay = { station -> playStationFromList(station, visibleStations) },
                             onFavorite = { station ->
                                 favorites = if (station.id in favorites) favorites - station.id else favorites + station.id
                                 RadioStationStore.saveFavorites(context, favorites)
+                                knownStations = RadioStationStore.readStationsByIds(context, favorites)
                             },
                             onLoadMore = if (!showMine && canLoadMore) ({ loadMoreCatalog() }) else null,
                             isLoadingMore = loadingMore,
@@ -426,15 +491,11 @@ private fun FreeRadioApp(context: Context) {
                             favorites = favorites,
                             health = health,
                             language = language,
-                            onPlay = { station ->
-                                current = station
-                                controller?.setMediaItem(mediaItem(station))
-                                controller?.prepare()
-                                controller?.play()
-                            },
+                            onPlay = { station -> playStationFromList(station, favoriteStations) },
                             onFavorite = { station ->
                                 favorites = if (station.id in favorites) favorites - station.id else favorites + station.id
                                 RadioStationStore.saveFavorites(context, favorites)
+                                knownStations = RadioStationStore.readStationsByIds(context, favorites)
                             }
                         )
                     }
@@ -500,11 +561,16 @@ private fun FreeRadioApp(context: Context) {
                             Icon(Icons.Default.GraphicEq, null, tint = AppAccent, modifier = Modifier.size(34.dp))
                             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                                 Text(station.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                Text(
-                                    station.country.ifBlank { station.genre },
-                                    color = AppMuted,
-                                    style = MaterialTheme.typography.labelSmall
-                                )
+                                if (liveTrackTitle.isNotBlank() && !liveTrackTitle.equals(station.name, true)) {
+                                    Text(liveTrackTitle, color = Color(0xFFE6DFFF), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    Text(liveTrackArtist.ifBlank { station.country }, color = AppMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                } else {
+                                    Text(
+                                        station.country.ifBlank { station.genre },
+                                        color = AppMuted,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = {
