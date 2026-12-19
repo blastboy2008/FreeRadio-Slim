@@ -102,10 +102,12 @@ object RadioStationStore {
     }
 
     fun readCustomStations(context: Context): List<Station> =
-        readStationArray(context, CUSTOM_STATIONS).map { it.copy(isCustom = true) }
+        readStationArray(context, CUSTOM_STATIONS).map {
+            it.copy(isCustom = true, source = if (it.source == "Radio Browser") "Custom" else it.source)
+        }
 
     fun saveCustomStations(context: Context, stations: List<Station>) {
-        val safe = stations.map { it.copy(isCustom = true) }
+        val safe = stations.map { it.copy(isCustom = true, source = if (it.source == "Radio Browser") "Custom" else it.source) }
         val array = JSONArray()
         safe.forEach { array.put(stationToJson(it)) }
         prefs(context).edit().putString(CUSTOM_STATIONS, array.toString()).apply()
