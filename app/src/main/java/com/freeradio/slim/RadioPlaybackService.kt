@@ -10,6 +10,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Metadata
 import androidx.media3.common.Player
 import androidx.media3.extractor.metadata.icy.IcyInfo
+import androidx.media3.extractor.metadata.id3.TextInformationFrame
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.session.MediaSession
@@ -85,18 +86,21 @@ class RadioPlaybackService : MediaSessionService() {
                 }
 
                 override fun onMetadata(metadata: Metadata) {
-                    val info = (0 until metadata.length())
-                        .mapNotNull { metadata[it] as? IcyInfo }
-                        .lastOrNull() ?: return
-                    val rawTitle = info.title?.trim().orEmpty()
+                    val entries = (0 until metadata.length()).map { metadata[it] }
+                    val icyTitle = entries.filterIsInstance<IcyInfo>()
+                        .lastOrNull()?.title?.trim().orEmpty()
+                    val id3Frames = entries.filterIsInstance<TextInformationFrame>()
+                    val id3Title = id3Frames.lastOrNull { it.id == "TIT2" }?.value?.trim().orEmpty()
+                    val id3Artist = id3Frames.lastOrNull { it.id == "TPE1" }?.value?.trim()
+                    val rawTitle = icyTitle.ifBlank { id3Title }
                     if (rawTitle.isBlank() || rawTitle == lastIcyTitle) return
-                    updateNowPlayingMetadata(rawTitle)
+                    updateNowPlayingMetadata(rawTitle, id3Artist)
                 }
             })
         }
     }
 
-    private fun updateNowPlayingMetadata(rawTitle: String) {
+    private fun updateNowPlayingMetadata(rawTitle: String, suppliedArtist: String? = null) {
         val index = player.currentMediaItemIndex
         val currentItem = player.currentMediaItem ?: return
         if (index == C.INDEX_UNSET) return
@@ -109,8 +113,9 @@ class RadioPlaybackService : MediaSessionService() {
         val updatedMetadata = currentItem.mediaMetadata.buildUpon()
             .setTitle(if (parts.size == 2) parts[1].trim() else rawTitle)
             .setArtist(
-                if (parts.size == 2) parts[0].trim()
-                else currentItem.mediaMetadata.artist?.toString() ?: stationName
+                suppliedArtist?.takeIf { it.isNotBlank() }
+                    ?: if (parts.size == 2) parts[0].trim()
+                    else currentItem.mediaMetadata.artist?.toString() ?: stationName
             )
             .setAlbumTitle(stationName)
             .build()
