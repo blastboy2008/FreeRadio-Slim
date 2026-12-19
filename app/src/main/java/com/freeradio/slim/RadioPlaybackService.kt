@@ -47,9 +47,33 @@ class RadioPlaybackService : MediaSessionService() {
                     failures++
                     if (failures == 1) tier = BufferTier.STABLE
                     if (failures >= 3) tier = BufferTier.MAXIMUM
+                    val mediaId = player.currentMediaItem?.mediaId.orEmpty()
+                    if (mediaId.isNotBlank()) {
+                        val now = System.currentTimeMillis()
+                        scope.launch(Dispatchers.IO) {
+                            val previous = RadioStationStore.readHealth(this@RadioPlaybackService, setOf(mediaId))[mediaId]
+                            val failedSince = previous?.failedSince?.takeIf { it > 0L } ?: now
+                            RadioStationStore.saveHealth(
+                                this@RadioPlaybackService,
+                                mapOf(mediaId to StationHealth(false, failedSince, now))
+                            )
+                        }
+                    }
                 }
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_READY) failures = 0
+                    if (playbackState == Player.STATE_READY) {
+                        failures = 0
+                        val mediaId = player.currentMediaItem?.mediaId.orEmpty()
+                        if (mediaId.isNotBlank()) {
+                            val now = System.currentTimeMillis()
+                            scope.launch(Dispatchers.IO) {
+                                RadioStationStore.saveHealth(
+                                    this@RadioPlaybackService,
+                                    mapOf(mediaId to StationHealth(true, 0L, now))
+                                )
+                            }
+                        }
+                    }
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
