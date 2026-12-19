@@ -3,69 +3,216 @@ package com.freeradio.slim
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class RadioBrowserRepository {
+    private data class PlaylistEntry(
+        val type: String,
+        val id: String,
+        val name: String,
+        val url: String,
+        val stations: Int
+    )
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(35, TimeUnit.SECONDS)
         .build()
 
     private val base = "https://de1.api.radio-browser.info/json"
+    private val playlistIndexUrl = "https://raw.githubusercontent.com/AlonDrilich/radio-playlists/main/index.json"
+    private val iprdBase = "https://raw.githubusercontent.com/iprd-org/iprd/main/docs/site_data"
+    @Volatile private var playlistIndexCache: List<PlaylistEntry>? = null
 
     fun genres(language: String): List<GenreOption> {
-        val tags = listOf(
-            "pop", "rock", "electronic", "edm", "jazz", "blues",
-            "classical", "retro", "hip-hop", "rnb", "rap", "news",
-            "sports", "chillout", "lounge", "reggae", "metal"
+        val static = listOf(
+            "pop", "rock", "electronic", "edm", "jazz", "blues", "classical",
+            "retro", "hip-hop", "rnb", "rap", "news", "sports", "chillout",
+            "lounge", "reggae", "metal"
         )
-        val ru = listOf(
-            "Поп", "Рок", "Электронная музыка", "EDM", "Джаз", "Блюз",
-            "Классика", "Ретро", "Хип-хоп", "R&B", "Рэп", "Новости",
-            "Спорт", "Chillout", "Lounge", "Регги", "Метал"
-        )
-        val en = listOf(
-            "Pop", "Rock", "Electronic", "EDM", "Jazz", "Blues",
-            "Classical", "Retro", "Hip-hop", "R&B", "Rap", "News",
-            "Sports", "Chillout", "Lounge", "Reggae", "Metal"
-        )
-        val labels = if (language == "en") en else ru
         return listOf(GenreOption("", if (language == "en") "All genres" else "Все жанры")) +
-            tags.mapIndexed { index, tag -> GenreOption(tag, labels[index]) }
+            static.map { GenreOption(it, translateGenre(it, language)) }
+    }
+
+    fun loadGenreOptions(language: String): List<GenreOption> {
+        val external = loadPlaylistIndex().filter { it.type == "genre" }
+            .map { entry ->
+                GenreOption(entry.id, translateGenre(entry.name, language), entry.url)
+            }
+            .distinctBy { it.tag }
+            .sortedBy { it.label.lowercase(Locale.getDefault()) }
+        return listOf(GenreOption("", if (language == "en") "All genres" else "Все жанры")) +
+            if (external.isNotEmpty()) external else genres(language).drop(1)
     }
 
     fun loadCountries(language: String): List<RadioCountry> {
+        val displayLocale = if (language == "en") Locale.ENGLISH else Locale("ru")
+        val countryMap = LinkedHashMap<String, RadioCountry>()
+
         val request = Request.Builder()
             .url("$base/countrycodes?order=stationcount&reverse=true&limit=1000")
-            .header("User-Agent", "FreeRadio-Slim/1.1")
+            .header("User-Agent", "FreeRadio-Slim/1.2")
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Country list unavailable: HTTP ${response.code}")
             val array = JSONArray(response.body?.string().orEmpty())
-            val displayLocale = if (language == "en") Locale.ENGLISH else Locale("ru")
-            val deviceLocale = Locale.getDefault()
-            return (0 until array.length()).mapNotNull { index ->
-                val item = array.optJSONObject(index) ?: return@mapNotNull null
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
                 val code = item.optString("name").uppercase(Locale.ROOT)
-                if (code.length != 2) return@mapNotNull null
-                val name = Locale("", code).getDisplayCountry(displayLocale)
-                    .ifBlank { Locale("", code).getDisplayCountry(deviceLocale) }
-                    .ifBlank { code }
-                RadioCountry(code, name, item.optInt("stationcount", 0))
-            }.sortedBy { it.name.lowercase(displayLocale) }
+                if (code.length != 2) continue
+                val name = Locale("", code).getDisplayCountry(displayLocale).ifBlank { code }
+                countryMap[code] = RadioCountry(
+                    code = code,
+                    name = name,
+                    stationCount = item.optInt("stationcount", 0),
+                    playlistUrl = null
+                )
+            }
         }
+
+        loadPlaylistIndex().filter { it.type == "country" }.forEach { entry ->
+            val code = entry.id.uppercase(Locale.ROOT)
+            if (code.length != 2) return@forEach
+            val existing = countryMap[code]
+            val name = Locale("", code).getDisplayCountry(displayLocale)
+                .ifBlank { entry.name.ifBlank { code } }
+            countryMap[code] = RadioCountry(
+                code = code,
+                name = name,
+                stationCount = maxOf(existing?.stationCount ?: 0, entry.stations),
+                playlistUrl = entry.url
+            )
+        }
+
+        // IPRD publishes country playlists for additional territories not always present in Radio Browser.
+        loadIprdCountryCodes().forEach { code ->
+            if (code !in countryMap) {
+                countryMap[code] = RadioCountry(
+                    code = code,
+                    name = Locale("", code).getDisplayCountry(displayLocale).ifBlank { code },
+                    stationCount = 0,
+                    playlistUrl = null
+                )
+            }
+        }
+        return countryMap.values.sortedBy { it.name.lowercase(displayLocale) }
+    }
+
+    fun loadExpandedCatalog(
+        genreId: String?,
+        search: String,
+        countryCode: String?,
+        language: String,
+        offset: Int = 0,
+        initialPages: Int = 3
+    ): CatalogBatch {
+        val candidates = mutableListOf<Station>()
+        val index = loadPlaylistIndex()
+        val country = countryCode?.uppercase(Locale.ROOT)
+        val selectedCountryName = country?.let { Locale("", it).getDisplayCountry(if (language == "en") Locale.ENGLISH else Locale("ru")) }.orEmpty()
+
+        val selectedPlaylist = when {
+            !country.isNullOrBlank() -> index.firstOrNull { it.type == "country" && it.id.equals(country, true) }
+            !genreId.isNullOrBlank() -> index.firstOrNull { it.type == "genre" && it.id.equals(genreId, true) }
+            else -> index.firstOrNull { it.type == "top" && it.id == "top-500" }
+        }
+
+        selectedPlaylist?.let { entry ->
+            runCatching {
+                val text = fetchText(entry.url)
+                candidates += parseM3u(
+                    text = text,
+                    source = "72FM",
+                    countryCode = country,
+                    countryName = selectedCountryName,
+                    groupIsGenre = !country.isNullOrBlank().not() && !genreId.isNullOrBlank()
+                )
+            }
+        }
+
+        if (!country.isNullOrBlank()) {
+            val iprdUrl = "$iprdBase/by_country/${country.lowercase(Locale.ROOT)}.m3u"
+            runCatching {
+                candidates += parseM3u(
+                    text = fetchText(iprdUrl),
+                    source = "IPRD",
+                    countryCode = country,
+                    countryName = selectedCountryName,
+                    groupIsGenre = true
+                )
+            }
+        }
+
+        val apiGenre = genreId?.takeIf { it.isNotBlank() }?.replace('-', ' ')
+        var nextOffset = offset
+        var hasMore = false
+        val pageCount = if (offset == 0) initialPages.coerceIn(1, 5) else 1
+        repeat(pageCount) {
+            val page = loadStations(
+                genre = apiGenre,
+                search = search,
+                countryCode = country,
+                offset = nextOffset,
+                limit = 100
+            )
+            if (page.isEmpty()) return@repeat
+            candidates += page
+            nextOffset += page.size
+            if (page.size == 100) hasMore = true
+            if (page.size < 100) return@repeat
+        }
+
+        val removed = search.trim()
+        val filtered = candidates.filter { station ->
+            val searchMatches = removed.isBlank() ||
+                station.name.contains(removed, true) ||
+                station.country.contains(removed, true) ||
+                station.genreTags.any { it.contains(removed, true) }
+            val countryMatches = country.isNullOrBlank() ||
+                station.countryCode.equals(country, true) ||
+                station.countryCode.isBlank() && station.country.equals(selectedCountryName, true)
+            val genreMatches = genreId.isNullOrBlank() ||
+                station.genreTags.any { normalizeTag(it) == normalizeTag(genreId) } ||
+                normalizeTag(station.genre) == normalizeTag(genreId) ||
+                station.source == "Radio Browser"
+            searchMatches && countryMatches && genreMatches
+        }
+
+        return CatalogBatch(
+            stations = deduplicate(filtered),
+            nextOffset = nextOffset,
+            hasMore = hasMore
+        )
+    }
+
+    fun loadMoreStations(
+        genreId: String?,
+        search: String,
+        countryCode: String?,
+        offset: Int
+    ): List<Station> {
+        return loadStations(
+            genre = genreId?.takeIf { it.isNotBlank() }?.replace('-', ' '),
+            search = search,
+            countryCode = countryCode,
+            offset = offset,
+            limit = 100
+        )
     }
 
     fun loadStations(
         genre: String? = null,
         search: String = "",
         countryCode: String? = null,
-        offset: Int = 0
+        offset: Int = 0,
+        limit: Int = 100
     ): List<Station> {
         val parameters = mutableListOf(
-            "limit=100",
-            "offset=$offset",
+            "limit=${limit.coerceIn(1, 100)}",
+            "offset=${offset.coerceAtLeast(0)}",
             "order=clickcount",
             "reverse=true"
         )
@@ -75,7 +222,7 @@ class RadioBrowserRepository {
 
         val request = Request.Builder()
             .url("$base/stations/search?${parameters.joinToString("&")}")
-            .header("User-Agent", "FreeRadio-Slim/1.1")
+            .header("User-Agent", "FreeRadio-Slim/1.2")
             .build()
 
         client.newCall(request).execute().use { response ->
@@ -84,19 +231,192 @@ class RadioBrowserRepository {
             return (0 until array.length()).mapNotNull { index ->
                 val item = array.optJSONObject(index) ?: return@mapNotNull null
                 val stream = item.optString("url_resolved").ifBlank { item.optString("url") }
-                if (!(stream.startsWith("http://") || stream.startsWith("https://"))) return@mapNotNull null
+                if (!isHttpUrl(stream)) return@mapNotNull null
+                val tags = item.optString("tags").split(',').map { it.trim() }.filter { it.isNotBlank() }
                 Station(
-                    id = item.optString("stationuuid", stream),
+                    id = item.optString("stationuuid", "rb:${stream.hashCode()}"),
                     name = item.optString("name", "Unnamed station"),
                     url = stream,
-                    genre = item.optString("tags").split(",").firstOrNull()?.trim().orEmpty(),
+                    genre = tags.firstOrNull().orEmpty(),
                     country = item.optString("country"),
                     bitrate = item.optInt("bitrate", 0),
                     codec = item.optString("codec"),
                     countryCode = item.optString("countrycode").uppercase(Locale.ROOT),
-                    lastCheckOk = if (item.has("lastcheckok")) item.optInt("lastcheckok") == 1 else null
+                    lastCheckOk = if (item.has("lastcheckok")) item.optInt("lastcheckok") == 1 else null,
+                    genreTags = tags,
+                    source = "Radio Browser"
                 )
             }
+        }
+    }
+
+    private fun loadPlaylistIndex(): List<PlaylistEntry> {
+        playlistIndexCache?.let { return it }
+        return try {
+            val json = JSONObject(fetchText(playlistIndexUrl))
+            val array = json.optJSONArray("playlists") ?: JSONArray()
+            val entries = (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                val url = item.optString("url")
+                if (!isHttpUrl(url)) return@mapNotNull null
+                PlaylistEntry(
+                    type = item.optString("type"),
+                    id = item.optString("id"),
+                    name = item.optString("name"),
+                    url = url,
+                    stations = item.optInt("stations_available", item.optInt("stations", 0))
+                )
+            }
+            playlistIndexCache = entries
+            entries
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun loadIprdCountryCodes(): List<String> {
+        return try {
+            val summary = JSONObject(fetchText("$iprdBase/summary.json"))
+            val array = summary.optJSONArray("countries") ?: JSONArray()
+            (0 until array.length()).mapNotNull { index ->
+                array.optJSONObject(index)?.optString("code")?.uppercase(Locale.ROOT)
+                    ?.takeIf { it.length == 2 }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun parseM3u(
+        text: String,
+        source: String,
+        countryCode: String?,
+        countryName: String,
+        groupIsGenre: Boolean
+    ): List<Station> {
+        val result = mutableListOf<Station>()
+        var pendingName: String? = null
+        var pendingTags: List<String> = emptyList()
+
+        text.lineSequence().forEach { raw ->
+            val line = raw.trim()
+            when {
+                line.startsWith("#EXTINF", true) -> {
+                    val groupTitle = Regex("""group-title=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+                        .find(line)?.groupValues?.getOrNull(1).orEmpty()
+                    pendingTags = if (groupIsGenre) {
+                        groupTitle.split(',', ';').map { it.trim() }.filter { it.isNotBlank() }
+                    } else emptyList()
+                    pendingName = titleFromExtInf(line).ifBlank { null }
+                }
+                line.startsWith("http://", true) || line.startsWith("https://", true) -> {
+                    val name = pendingName ?: line.substringAfterLast('/').ifBlank { "Radio" }
+                    val tags = pendingTags
+                    val countryForStation = countryName.ifBlank {
+                        if (!groupIsGenre) Regex("""group-title=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+                            .find(text.substringBefore(line).substringAfterLast("\n#EXTINF"))?.groupValues?.getOrNull(1).orEmpty()
+                        else ""
+                    }
+                    result += Station(
+                        id = "stream:${line.hashCode()}",
+                        name = name,
+                        url = line,
+                        genre = tags.firstOrNull().orEmpty(),
+                        country = countryForStation,
+                        countryCode = countryCode.orEmpty(),
+                        codec = codecFromUrl(line),
+                        genreTags = tags,
+                        source = source
+                    )
+                    pendingName = null
+                    pendingTags = emptyList()
+                }
+            }
+        }
+        return result
+    }
+
+    private fun titleFromExtInf(line: String): String {
+        var insideQuotes = false
+        for (index in line.indices) {
+            val char = line[index]
+            if (char == '"') insideQuotes = !insideQuotes
+            if (char == ',' && !insideQuotes) {
+                return line.substring(index + 1).trim()
+            }
+        }
+        return ""
+    }
+
+    private fun deduplicate(stations: List<Station>): List<Station> {
+        val merged = LinkedHashMap<String, Station>()
+        stations.forEach { station ->
+            val key = station.url.trim().lowercase(Locale.ROOT)
+            val old = merged[key]
+            if (old == null) {
+                merged[key] = station
+            } else {
+                merged[key] = old.copy(
+                    genreTags = (old.genreTags + station.genreTags).distinct(),
+                    genre = old.genre.ifBlank { station.genre },
+                    country = old.country.ifBlank { station.country },
+                    countryCode = old.countryCode.ifBlank { station.countryCode },
+                    bitrate = if (old.bitrate > 0) old.bitrate else station.bitrate,
+                    source = listOf(old.source, station.source).distinct().joinToString(" + ")
+                )
+            }
+        }
+        return merged.values.toList()
+    }
+
+    private fun translateGenre(value: String, language: String): String {
+        if (language != "ru") return value
+        val normalized = value.lowercase(Locale.ROOT).replace('-', ' ')
+        val map = mapOf(
+            "pop" to "Поп", "rock" to "Рок", "electronic" to "Электронная музыка",
+            "edm" to "EDM", "jazz" to "Джаз", "blues" to "Блюз",
+            "classical" to "Классика", "ambient" to "Эмбиент", "hip hop" to "Хип-хоп",
+            "hip-hop" to "Хип-хоп", "r&b" to "R&B", "r'n'b" to "R&B",
+            "rap" to "Рэп", "news" to "Новости", "sports" to "Спорт",
+            "chillout" to "Чилаут", "chill" to "Чилл", "lounge" to "Лаунж",
+            "reggae" to "Регги", "metal" to "Метал", "country" to "Кантри",
+            "dance" to "Танцевальная", "house" to "Хаус", "techno" to "Техно",
+            "trance" to "Транс", "folk" to "Фолк", "soul" to "Соул",
+            "classics" to "Классика", "oldies" to "Ретро", "talk" to "Разговорное",
+            "hits" to "Хиты", "top 40" to "Топ-40", "world" to "Мировая музыка",
+            "alternative" to "Альтернатива", "indie" to "Инди", "disco" to "Диско",
+            "80s" to "80-е", "90s" to "90-е", "70s" to "70-е", "60s" to "60-е",
+            "adult contemporary" to "Современная музыка", "bollywood" to "Болливуд",
+            "latin" to "Латинская", "salsa" to "Сальса", "christian" to "Христианская"
+        )
+        return map[normalized] ?: value
+    }
+
+    private fun normalizeTag(value: String) =
+        value.lowercase(Locale.ROOT).replace('-', ' ').replace('_', ' ').trim()
+
+    private fun codecFromUrl(url: String): String {
+        val path = url.substringBefore('?').lowercase(Locale.ROOT)
+        return when {
+            path.endsWith(".mp3") -> "mp3"
+            path.endsWith(".aac") || path.endsWith(".aacp") -> "aac"
+            path.endsWith(".ogg") || path.endsWith(".opus") -> "ogg"
+            path.endsWith(".m3u8") -> "hls"
+            path.endsWith(".mpd") -> "dash"
+            else -> ""
+        }
+    }
+
+    private fun isHttpUrl(url: String) = url.startsWith("http://", true) || url.startsWith("https://", true)
+
+    private fun fetchText(url: String): String {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "FreeRadio-Slim/1.2")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) error("Source returned HTTP ${response.code}")
+            return response.body?.string().orEmpty()
         }
     }
 
