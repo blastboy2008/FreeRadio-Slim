@@ -345,8 +345,8 @@ class RadioBrowserRepository {
                     lastCheckOk = if (item.has("lastcheckok")) item.optInt("lastcheckok") == 1 else null,
                     genreTags = tags,
                     source = "Radio Browser",
-                    changeUuid = o.optString("changeuuid"),
-                    lastChangeTime = o.optString("lastchangetime_iso8601").ifBlank { o.optString("lastchangetime") }
+                    changeUuid = item.optString("changeuuid"),
+                    lastChangeTime = item.optString("lastchangetime_iso8601").ifBlank { item.optString("lastchangetime") }
                 )
             }
         }
