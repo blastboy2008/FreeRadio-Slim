@@ -37,6 +37,16 @@ class RadioBrowserRepository {
         return parseRadioBrowserArray(fetchJsonArray(url))
     }
 
+
+    /** Current list of streams that Radio Browser's own daily checker marks as broken. */
+    fun loadBrokenStationUuids(): Set<String> {
+        val array = fetchJsonArray("$base/stations/broken?limit=100000")
+        return (0 until array.length()).mapNotNull { index ->
+            array.optJSONObject(index)?.optString("stationuuid")
+                ?.takeIf { it.isNotBlank() }
+        }.toSet()
+    }
+
     /** Returns the newest change UUID used as the incremental sync cursor. */
     fun loadLatestChangeUuid(): String? {
         val array = fetchJsonArray("$base/stations/lastchange?limit=1&order=changetimestamp&reverse=true")
