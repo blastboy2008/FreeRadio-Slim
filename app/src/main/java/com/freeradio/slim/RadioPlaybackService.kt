@@ -23,6 +23,7 @@ class RadioPlaybackService : MediaSessionService() {
     private var tier = BufferTier.QUICK
     private var failures = 0
     private var lastIcyTitle = ""
+    private var activeMediaId = ""
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
@@ -52,7 +53,11 @@ class RadioPlaybackService : MediaSessionService() {
                 }
 
                 override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                    lastIcyTitle = ""
+                    val nextId = mediaItem?.mediaId.orEmpty()
+                    if (nextId != activeMediaId) {
+                        activeMediaId = nextId
+                        lastIcyTitle = ""
+                    }
                 }
 
                 override fun onMetadata(metadata: Metadata) {
