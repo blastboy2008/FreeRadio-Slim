@@ -149,7 +149,7 @@ private fun FreeRadioApp(context: Context) {
         executor.execute {
             try {
                 val result = repo.loadStations(
-                    genre = genreTag.ifBlank { null },
+                    genre = genreTag.takeIf { it.isNotBlank() },
                     search = searchText,
                     countryCode = countryCode
                 )
