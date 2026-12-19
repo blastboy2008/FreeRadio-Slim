@@ -10,7 +10,9 @@ data class Station(
     val codec: String = "",
     val countryCode: String = "",
     val lastCheckOk: Boolean? = null,
-    val isCustom: Boolean = false
+    val isCustom: Boolean = false,
+    val genreTags: List<String> = emptyList(),
+    val source: String = "Radio Browser"
 )
 
 data class TrackFile(
@@ -18,13 +20,15 @@ data class TrackFile(
     val title: String,
     val artist: String,
     val album: String,
-    val bitrate: Int = 0
+    val bitrate: Int = 0,
+    val durationMs: Long = 0L
 )
 
 data class RadioCountry(
     val code: String,
     val name: String,
-    val stationCount: Int
+    val stationCount: Int,
+    val playlistUrl: String? = null
 )
 
 data class StationHealth(
@@ -37,4 +41,14 @@ enum class BufferTier(val seconds: Int) {
     QUICK(5), STABLE(20), MAXIMUM(60)
 }
 
-data class GenreOption(val tag: String, val label: String)
+data class GenreOption(
+    val tag: String,
+    val label: String,
+    val playlistUrl: String? = null
+)
+
+data class CatalogBatch(
+    val stations: List<Station>,
+    val nextOffset: Int,
+    val hasMore: Boolean
+)
