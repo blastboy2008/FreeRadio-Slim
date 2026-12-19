@@ -199,6 +199,8 @@ private fun FreeRadioApp(context: Context) {
             health = RadioStationStore.readHealth(context)
             customStations = RadioStationStore.readCustomStations(context)
             knownStations = RadioStationStore.readKnownStations(context)
+            val removedIds = RadioStationStore.readRemovedStationIds(context)
+            stations = stations.filterNot { it.id in removedIds }
             favorites = RadioStationStore.readFavorites(context)
         }
     }
