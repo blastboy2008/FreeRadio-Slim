@@ -131,8 +131,7 @@ private val englishStrings = mapOf(
 )
 
 fun tr(language: String, key: String, vararg values: Pair<String, String>): String {
-    var result = if (language == "en") englishStrings[key] ?: russianStrings[key] else russianStrings[key]
-    result = result ?: key
+    var result: String = if (language == "en") englishStrings[key] ?: russianStrings[key] ?: key else russianStrings[key] ?: key
     values.forEach { (placeholder, value) -> result = result.replace("{$placeholder}", value) }
     return result
 }
