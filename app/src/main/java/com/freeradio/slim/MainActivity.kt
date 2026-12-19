@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -176,6 +177,43 @@ private fun FreeRadioApp(context: Context) {
                     liveTrackTitle = mediaMetadata.title?.toString().orEmpty()
                     liveTrackArtist = mediaMetadata.artist?.toString().orEmpty()
                 }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    val mediaId = mediaController.currentMediaItem?.mediaId.orEmpty()
+                    if (mediaId.isBlank()) return
+                    if (playbackState == Player.STATE_READY) {
+                        scope.launch {
+                            val now = System.currentTimeMillis()
+                            withContext(Dispatchers.IO) {
+                                RadioStationStore.saveHealth(
+                                    context,
+                                    mapOf(mediaId to StationHealth(working = true, failedSince = 0L, lastCheckedAt = now))
+                                )
+                                RadioStationStore.readHealth(context)
+                            }.also { health = it }
+                        }
+                    }
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    val mediaId = mediaController.currentMediaItem?.mediaId.orEmpty()
+                    if (mediaId.isBlank()) return
+                    scope.launch {
+                        val now = System.currentTimeMillis()
+                        val updated = withContext(Dispatchers.IO) {
+                            val previous = RadioStationStore.readHealth(context, setOf(mediaId))[mediaId]
+                            val failedSince = previous?.failedSince?.takeIf { it > 0L } ?: now
+                            RadioStationStore.saveHealth(
+                                context,
+                                mapOf(mediaId to StationHealth(working = false, failedSince = failedSince, lastCheckedAt = now))
+                            )
+                            RadioStationStore.readHealth(context)
+                        }
+                        health = updated
+                    }
+                }
+
+
             }
             mediaController.addListener(listener)
             onDispose { mediaController.removeListener(listener) }
