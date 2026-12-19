@@ -76,6 +76,8 @@ object RadioStationStore {
         val array = JSONArray()
         safe.forEach { array.put(stationToJson(it)) }
         prefs(context).edit().putString(CUSTOM_STATIONS, array.toString()).apply()
+        val restoredIds = readRemovedStationIds(context) - safe.map { it.id }.toSet()
+        prefs(context).edit().putStringSet(REMOVED_STATIONS, restoredIds).apply()
         mergeKnownStations(context, safe)
     }
 
