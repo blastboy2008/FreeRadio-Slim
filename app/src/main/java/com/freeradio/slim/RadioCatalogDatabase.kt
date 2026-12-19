@@ -1,0 +1,347 @@
+package com.freeradio.slim
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.util.Locale
+
+/**
+ * Persistent local radio catalogue. The directory can contain tens of thousands of stations,
+ * so it must not be kept as one large SharedPreferences JSON value.
+ */
+class RadioCatalogDatabase private constructor(context: Context) :
+    SQLiteOpenHelper(context.applicationContext, "freeradio_catalog.db", null, 1) {
+
+    companion object {
+        @Volatile private var instance: RadioCatalogDatabase? = null
+
+        fun get(context: Context): RadioCatalogDatabase =
+            instance ?: synchronized(this) {
+                instance ?: RadioCatalogDatabase(context).also { instance = it }
+            }
+
+        private const val TABLE = "stations"
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE (
+                url_key TEXT PRIMARY KEY NOT NULL,
+                url TEXT NOT NULL,
+                station_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                genre TEXT NOT NULL DEFAULT '',
+                genre_tags TEXT NOT NULL DEFAULT '|',
+                country TEXT NOT NULL DEFAULT '',
+                country_code TEXT NOT NULL DEFAULT '',
+                bitrate INTEGER NOT NULL DEFAULT 0,
+                codec TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT '',
+                is_custom INTEGER NOT NULL DEFAULT 0,
+                change_uuid TEXT NOT NULL DEFAULT '',
+                last_change_time TEXT NOT NULL DEFAULT '',
+                health_working INTEGER NOT NULL DEFAULT 1,
+                failed_since INTEGER NOT NULL DEFAULT 0,
+                last_checked_at INTEGER NOT NULL DEFAULT 0,
+                is_removed INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX idx_stations_id ON $TABLE(station_id)")
+        db.execSQL("CREATE INDEX idx_stations_country ON $TABLE(country_code)")
+        db.execSQL("CREATE INDEX idx_stations_health ON $TABLE(last_checked_at)")
+        db.execSQL("CREATE INDEX idx_stations_removed ON $TABLE(is_removed)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+    fun upsertStations(stations: List<Station>) {
+        if (stations.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            stations.forEach { incoming ->
+                val url = incoming.url.trim()
+                if (!isHttpUrl(url)) return@forEach
+                val key = normalizeUrl(url)
+                val existing = findByUrl(db, key)
+                val chosen = merge(existing, incoming.copy(url = url))
+                val values = ContentValues().apply {
+                    put("url_key", key)
+                    put("url", chosen.url)
+                    put("station_id", chosen.id)
+                    put("name", chosen.name.take(400))
+                    put("genre", chosen.genre)
+                    put("genre_tags", encodeTags(chosen.genreTags))
+                    put("country", chosen.country)
+                    put("country_code", chosen.countryCode.uppercase(Locale.ROOT))
+                    put("bitrate", chosen.bitrate)
+                    put("codec", chosen.codec)
+                    put("source", chosen.source)
+                    put("is_custom", if (chosen.isCustom) 1 else 0)
+                    put("change_uuid", chosen.changeUuid)
+                    put("last_change_time", chosen.lastChangeTime)
+                    put("health_working", existing?.let { old -> if (old.working) 1 else 0 } ?: 1)
+                    put("failed_since", existing?.failedSince ?: 0L)
+                    put("last_checked_at", existing?.lastCheckedAt ?: 0L)
+                    put("is_removed", 0)
+                }
+                db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun queryStations(
+        countryCode: String? = null,
+        genreTag: String? = null,
+        search: String = "",
+        offset: Int = 0,
+        limit: Int = 100
+    ): List<Station> {
+        val (where, args) = buildFilter(countryCode, genreTag, search)
+        val sql = "SELECT * FROM $TABLE WHERE is_removed=0$where ORDER BY name COLLATE NOCASE LIMIT ? OFFSET ?"
+        val selectionArgs = args + listOf(limit.coerceIn(1, 1000).toString(), offset.coerceAtLeast(0).toString())
+        return readableDatabase.rawQuery(sql, selectionArgs.toTypedArray()).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(cursor.toStation())
+            }
+        }
+    }
+
+    fun countStations(countryCode: String? = null, genreTag: String? = null, search: String = ""): Int {
+        val (where, args) = buildFilter(countryCode, genreTag, search)
+        return readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM $TABLE WHERE is_removed=0$where",
+            args.toTypedArray()
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+    }
+
+    fun queryStationsByIds(ids: Set<String>): List<Station> {
+        if (ids.isEmpty()) return emptyList()
+        val result = mutableListOf<Station>()
+        ids.toList().chunked(400).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                "SELECT * FROM $TABLE WHERE is_removed=0 AND station_id IN ($placeholders) ORDER BY name COLLATE NOCASE",
+                chunk.toTypedArray()
+            ).use { cursor ->
+                while (cursor.moveToNext()) result += cursor.toStation()
+            }
+        }
+        return result.distinctBy { it.url }
+    }
+
+    fun queryStationsForHealth(limit: Int = 300): List<Station> {
+        return readableDatabase.rawQuery(
+            "SELECT * FROM $TABLE WHERE is_removed=0 ORDER BY last_checked_at ASC LIMIT ?",
+            arrayOf(limit.coerceIn(1, 3000).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(cursor.toStation())
+            }
+        }
+    }
+
+    fun readHealth(stationIds: Set<String>? = null): Map<String, StationHealth> {
+        val result = linkedMapOf<String, StationHealth>()
+        if (stationIds.isNullOrEmpty()) {
+            readableDatabase.rawQuery(
+                "SELECT station_id, health_working, failed_since, last_checked_at FROM $TABLE WHERE health_working=0 AND is_removed=0",
+                null
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    result[cursor.getString(0)] = StationHealth(
+                        working = cursor.getInt(1) == 1,
+                        failedSince = cursor.getLong(2),
+                        lastCheckedAt = cursor.getLong(3)
+                    )
+                }
+            }
+            return result
+        }
+
+        stationIds.toList().chunked(400).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                "SELECT station_id, health_working, failed_since, last_checked_at FROM $TABLE WHERE station_id IN ($placeholders) AND is_removed=0",
+                chunk.toTypedArray()
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    result[cursor.getString(0)] = StationHealth(
+                        working = cursor.getInt(1) == 1,
+                        failedSince = cursor.getLong(2),
+                        lastCheckedAt = cursor.getLong(3)
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    fun saveHealth(health: Map<String, StationHealth>) {
+        if (health.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            health.forEach { (id, state) ->
+                val values = ContentValues().apply {
+                    put("health_working", if (state.working) 1 else 0)
+                    put("failed_since", state.failedSince)
+                    put("last_checked_at", state.lastCheckedAt)
+                }
+                db.update(TABLE, values, "station_id=?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun removeStationIds(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            ids.chunked(400).forEach { chunk ->
+                val placeholders = chunk.joinToString(",") { "?" }
+                val values = ContentValues().apply { put("is_removed", 1) }
+                db.update(TABLE, values, "station_id IN ($placeholders)", chunk.toTypedArray())
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun buildFilter(
+        countryCode: String?,
+        genreTag: String?,
+        search: String
+    ): Pair<String, List<String>> {
+        val clauses = mutableListOf<String>()
+        val args = mutableListOf<String>()
+        countryCode?.takeIf { it.isNotBlank() }?.let {
+            clauses += "country_code=?"
+            args += it.uppercase(Locale.ROOT)
+        }
+        genreTag?.takeIf { it.isNotBlank() }?.let {
+            val tag = it.lowercase(Locale.ROOT).replace("|", "").trim()
+            clauses += "(LOWER(genre_tags) LIKE ? OR LOWER(genre) LIKE ?)"
+            args += "%|$tag|%"
+            args += "%$tag%"
+        }
+        search.takeIf { it.isNotBlank() }?.let {
+            clauses += "(name LIKE ? OR country LIKE ? OR genre_tags LIKE ?)"
+            val value = "%$it%"
+            args += value
+            args += value
+            args += value
+        }
+        return (if (clauses.isEmpty()) "" else " AND " + clauses.joinToString(" AND ")) to args
+    }
+
+    private fun findByUrl(db: SQLiteDatabase, key: String): ExistingStation? {
+        return db.rawQuery(
+            "SELECT station_id, name, genre, genre_tags, country, country_code, bitrate, codec, source, is_custom, change_uuid, last_change_time, health_working, failed_since, last_checked_at, is_removed FROM $TABLE WHERE url_key=? LIMIT 1",
+            arrayOf(key)
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) null else ExistingStation(
+                id = cursor.getString(0),
+                name = cursor.getString(1),
+                genre = cursor.getString(2),
+                genreTags = decodeTags(cursor.getString(3)),
+                country = cursor.getString(4),
+                countryCode = cursor.getString(5),
+                bitrate = cursor.getInt(6),
+                codec = cursor.getString(7),
+                source = cursor.getString(8),
+                isCustom = cursor.getInt(9) == 1,
+                changeUuid = cursor.getString(10),
+                lastChangeTime = cursor.getString(11),
+                working = cursor.getInt(12) == 1,
+                failedSince = cursor.getLong(13),
+                lastCheckedAt = cursor.getLong(14),
+                isRemoved = cursor.getInt(15) == 1
+            )
+        }
+    }
+
+    private data class ExistingStation(
+        val id: String,
+        val name: String,
+        val genre: String,
+        val genreTags: List<String>,
+        val country: String,
+        val countryCode: String,
+        val bitrate: Int,
+        val codec: String,
+        val source: String,
+        val isCustom: Boolean,
+        val changeUuid: String,
+        val lastChangeTime: String,
+        val working: Boolean,
+        val failedSince: Long,
+        val lastCheckedAt: Long,
+        val isRemoved: Boolean
+    )
+
+    private fun merge(old: ExistingStation?, incoming: Station): Station {
+        if (old == null) return incoming
+        val incomingHasUuid = incoming.id.matches(Regex("(?i)[0-9a-f-]{36}"))
+        val oldHasUuid = old.id.matches(Regex("(?i)[0-9a-f-]{36}"))
+        val preferred = if (incomingHasUuid && !oldHasUuid) incoming else incoming.copy(
+            id = old.id.takeIf { oldHasUuid } ?: incoming.id
+        )
+        return preferred.copy(
+            name = preferred.name.ifBlank { old.name },
+            genre = preferred.genre.ifBlank { old.genre },
+            genreTags = (old.genreTags + incoming.genreTags).distinct(),
+            country = preferred.country.ifBlank { old.country },
+            countryCode = preferred.countryCode.ifBlank { old.countryCode },
+            bitrate = if (preferred.bitrate > 0) preferred.bitrate else old.bitrate,
+            codec = preferred.codec.ifBlank { old.codec },
+            source = listOf(old.source, incoming.source).filter { it.isNotBlank() }.distinct().joinToString(" + "),
+            isCustom = old.isCustom || incoming.isCustom,
+            changeUuid = preferred.changeUuid.ifBlank { old.changeUuid },
+            lastChangeTime = preferred.lastChangeTime.ifBlank { old.lastChangeTime }
+        )
+    }
+
+    private fun Cursor.toStation(): Station {
+        val tags = decodeTags(getString(getColumnIndexOrThrow("genre_tags")))
+        return Station(
+            id = getString(getColumnIndexOrThrow("station_id")),
+            name = getString(getColumnIndexOrThrow("name")),
+            url = getString(getColumnIndexOrThrow("url")),
+            genre = getString(getColumnIndexOrThrow("genre")),
+            country = getString(getColumnIndexOrThrow("country")),
+            countryCode = getString(getColumnIndexOrThrow("country_code")),
+            bitrate = getInt(getColumnIndexOrThrow("bitrate")),
+            codec = getString(getColumnIndexOrThrow("codec")),
+            source = getString(getColumnIndexOrThrow("source")),
+            isCustom = getInt(getColumnIndexOrThrow("is_custom")) == 1,
+            genreTags = tags,
+            changeUuid = getString(getColumnIndexOrThrow("change_uuid")),
+            lastChangeTime = getString(getColumnIndexOrThrow("last_change_time"))
+        )
+    }
+
+    private fun encodeTags(tags: List<String>): String {
+        val clean = tags.map { it.lowercase(Locale.ROOT).replace("|", "").trim() }.filter { it.isNotBlank() }.distinct()
+        return if (clean.isEmpty()) "|" else "|" + clean.joinToString("|") + "|"
+    }
+
+    private fun decodeTags(value: String?): List<String> =
+        value.orEmpty().split('|').map { it.trim() }.filter { it.isNotBlank() }
+
+    private fun isHttpUrl(url: String) =
+        url.startsWith("http://", true) || url.startsWith("https://", true)
+
+    private fun normalizeUrl(url: String): String = url.trim().lowercase(Locale.ROOT)
+}
