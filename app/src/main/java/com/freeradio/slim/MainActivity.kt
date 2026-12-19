@@ -84,6 +84,7 @@ private fun FreeRadioApp(context: Context) {
     var language by remember { mutableStateOf(prefs.getString("language", "ru") ?: "ru") }
     var stations by remember { mutableStateOf<List<Station>>(emptyList()) }
     var countries by remember { mutableStateOf<List<RadioCountry>>(emptyList()) }
+    var selectedCountryCode by remember { mutableStateOf(prefs.getString("selected_country_code", "") ?: "") }
     var selectedCountry by remember { mutableStateOf<RadioCountry?>(null) }
     var countryDialogOpen by remember { mutableStateOf(false) }
     var countrySearch by remember { mutableStateOf("") }
@@ -171,7 +172,10 @@ private fun FreeRadioApp(context: Context) {
         executor.execute {
             try {
                 val loaded = repo.loadCountries(locale)
-                scope.launch { countries = loaded }
+                scope.launch {
+                    countries = loaded
+                    selectedCountry = selectedCountryCode.takeIf { it.isNotBlank() }?.let { code -> loaded.firstOrNull { it.code == code } }
+                }
             } catch (error: Exception) {
                 scope.launch {
                     status = tr(locale, "countries_error", "error" to (error.message ?: ""))
@@ -185,6 +189,7 @@ private fun FreeRadioApp(context: Context) {
     }
 
     LaunchedEffect(Unit) {
+        RadioStationStore.mergeKnownStations(context, customStations)
         while (true) {
             kotlinx.coroutines.delay(60_000)
             health = RadioStationStore.readHealth(context)
@@ -408,6 +413,8 @@ private fun FreeRadioApp(context: Context) {
                         onSearchChange = { countrySearch = it },
                         onSelect = {
                             selectedCountry = it
+                            selectedCountryCode = it?.code.orEmpty()
+                            prefs.edit().putString("selected_country_code", selectedCountryCode).apply()
                             countryDialogOpen = false
                             countrySearch = ""
                         },
@@ -477,7 +484,7 @@ private fun StationList(
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         items(stations, key = { it.id }) { station ->
-            val isOffline = health[station.id]?.working == false
+            val isOffline = station.lastCheckOk?.not() ?: (health[station.id]?.working == false)
             val failedSince = health[station.id]?.failedSince ?: 0L
             val failedDays = if (failedSince > 0L) {
                 ((System.currentTimeMillis() - failedSince) / DAY_MS).toInt().coerceAtLeast(0)
