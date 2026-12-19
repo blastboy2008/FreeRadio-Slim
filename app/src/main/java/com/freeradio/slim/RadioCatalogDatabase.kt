@@ -137,6 +137,21 @@ class RadioCatalogDatabase private constructor(context: Context) :
         return result.distinctBy { it.url }
     }
 
+    fun queryStationsByUrls(urls: Set<String>): List<Station> {
+        if (urls.isEmpty()) return emptyList()
+        val result = mutableListOf<Station>()
+        urls.map { it.trim().lowercase(Locale.ROOT) }.chunked(400).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                "SELECT * FROM $TABLE WHERE url_key IN ($placeholders)",
+                chunk.toTypedArray()
+            ).use { cursor ->
+                while (cursor.moveToNext()) result += cursor.toStation()
+            }
+        }
+        return result.distinctBy { it.url }
+    }
+
     fun queryStationsForHealth(limit: Int = 300): List<Station> {
         return readableDatabase.rawQuery(
             "SELECT * FROM $TABLE WHERE is_removed=0 AND (is_custom=1 OR source NOT LIKE '%Radio Browser%') ORDER BY last_checked_at ASC LIMIT ?",
