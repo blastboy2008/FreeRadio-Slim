@@ -1,0 +1,6 @@
+{
+  "versionCode": 2,
+  "versionName": "1.1.0",
+  "apkUrl": "https://example.org/releases/FreeRadio-Slim-1.1.0.apk",
+  "notes": "Пример манифеста обновления. Замените адреса на свои."
+}
