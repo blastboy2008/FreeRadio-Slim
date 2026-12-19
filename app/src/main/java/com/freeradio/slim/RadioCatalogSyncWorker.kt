@@ -96,9 +96,24 @@ class RadioCatalogSyncWorker(
                 if (!preferences.getBoolean("catalog_iprd_seeded", false)) {
                     val iprdStations = repository.loadIprdFullCatalog()
                     database.upsertStations(iprdStations)
+                    val popularCountries = listOf(
+                        "RU", "US", "GB", "DE", "FR", "KZ", "CA", "AU", "JP", "UA",
+                        "IT", "ES", "BR", "IN", "NL", "PL", "TR", "KR", "MX", "CH",
+                        "SE", "NO", "FI", "NZ", "ZA"
+                    )
+                    var countryImported = 0
+                    popularCountries.forEach { code ->
+                        val countryStations = runCatching {
+                            repository.loadIprdCountryCatalog(code)
+                        }.getOrDefault(emptyList())
+                        if (countryStations.isNotEmpty()) {
+                            database.upsertStations(countryStations)
+                            countryImported += countryStations.size
+                        }
+                    }
                     preferences.edit()
                         .putBoolean("catalog_iprd_seeded", true)
-                        .putInt("catalog_iprd_station_count", iprdStations.size)
+                        .putInt("catalog_iprd_station_count", iprdStations.size + countryImported)
                         .apply()
                 }
 
