@@ -301,12 +301,17 @@ class RadioBrowserRepository {
     ): List<Station> {
         val result = mutableListOf<Station>()
         var pendingName: String? = null
+        var pendingStationId: String? = null
         var pendingGroup = ""
         var pendingTags: List<String> = emptyList()
 
         text.lineSequence().forEach { raw ->
             val line = raw.trim()
             when {
+                line.startsWith("# 72FM:", true) -> {
+                    pendingStationId = Regex("""/station/([0-9a-fA-F-]{36})""")
+                        .find(line)?.groupValues?.getOrNull(1)
+                }
                 line.startsWith("#EXTINF", true) -> {
                     val groupTitle = Regex("""group-title=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
                         .find(line)?.groupValues?.getOrNull(1).orEmpty()
@@ -324,7 +329,7 @@ class RadioBrowserRepository {
                     }
                     val detectedCountryCode = countryCode ?: if (!groupIsGenre) countryCodeFromName(pendingGroup) else ""
                     result += Station(
-                        id = "stream:${line.trim().lowercase(Locale.ROOT).hashCode()}",
+                        id = pendingStationId ?: "stream:${line.trim().lowercase(Locale.ROOT).hashCode()}",
                         name = name,
                         url = line,
                         genre = tags.firstOrNull().orEmpty(),
@@ -335,6 +340,7 @@ class RadioBrowserRepository {
                         source = source
                     )
                     pendingName = null
+                    pendingStationId = null
                     pendingGroup = ""
                     pendingTags = emptyList()
                 }
@@ -363,12 +369,16 @@ class RadioBrowserRepository {
             if (old == null) {
                 merged[key] = station
             } else {
-                merged[key] = old.copy(
+                val preferred = if (
+                    !old.id.matches(Regex("(?i)[0-9a-f-]{36}")) &&
+                    station.id.matches(Regex("(?i)[0-9a-f-]{36}"))
+                ) station else old
+                merged[key] = preferred.copy(
                     genreTags = (old.genreTags + station.genreTags).distinct(),
-                    genre = old.genre.ifBlank { station.genre },
-                    country = old.country.ifBlank { station.country },
-                    countryCode = old.countryCode.ifBlank { station.countryCode },
-                    bitrate = if (old.bitrate > 0) old.bitrate else station.bitrate,
+                    genre = preferred.genre.ifBlank { old.genre.ifBlank { station.genre } },
+                    country = preferred.country.ifBlank { old.country.ifBlank { station.country } },
+                    countryCode = preferred.countryCode.ifBlank { old.countryCode.ifBlank { station.countryCode } },
+                    bitrate = if (preferred.bitrate > 0) preferred.bitrate else maxOf(old.bitrate, station.bitrate),
                     source = listOf(old.source, station.source).distinct().joinToString(" + ")
                 )
             }
