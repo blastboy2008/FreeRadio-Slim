@@ -39,7 +39,7 @@ class RadioBrowserRepository {
 
     /** Returns the newest change UUID used as the incremental sync cursor. */
     fun loadLatestChangeUuid(): String? {
-        val array = fetchJsonArray("$base/stations/lastchange?limit=1&order=lastchangetime&reverse=true")
+        val array = fetchJsonArray("$base/stations/lastchange?limit=1&order=changetimestamp&reverse=true")
         return array.optJSONObject(0)?.optString("changeuuid")?.takeIf { it.isNotBlank() }
     }
 
