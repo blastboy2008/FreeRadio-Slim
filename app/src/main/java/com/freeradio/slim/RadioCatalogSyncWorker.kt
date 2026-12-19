@@ -159,14 +159,14 @@ class RadioCatalogSyncWorker(
                 val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
                 syncRecentStationRecords(repository, database, removedIds, lastSyncAt)
                 var currentCursor = preferences.getString("catalog_last_change_uuid", cursor).orEmpty()
-                repeat(20) {
+                for (batchIndex in 0 until 20) {
                     val (changedIds, nextCursor) = repository.loadChangedStationUuids(currentCursor, pageSize)
-                    if (changedIds.isEmpty() || nextCursor.isNullOrBlank() || nextCursor == currentCursor) return@repeat
+                    if (changedIds.isEmpty() || nextCursor.isNullOrBlank() || nextCursor == currentCursor) break
                     val changedStations = repository.loadStationsByUuids(changedIds)
                     database.upsertStations(changedStations.filterNot { it.id in removedIds })
                     currentCursor = nextCursor
                     preferences.edit().putString("catalog_last_change_uuid", currentCursor).apply()
-                    if (changedIds.size < pageSize) return@repeat
+                    if (changedIds.size < pageSize) break
                 }
 
                 preferences.edit()
