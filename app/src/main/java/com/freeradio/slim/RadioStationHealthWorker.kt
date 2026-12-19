@@ -196,9 +196,12 @@ class RadioStationHealthWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
-            var stations = RadioStationStore.readKnownStations(applicationContext)
+            var stations = (RadioStationStore.readKnownStations(applicationContext) + RadioStationStore.readCustomStations(applicationContext))
+                .distinctBy { it.id }
             if (stations.isEmpty()) {
                 stations = RadioBrowserRepository().loadStations()
+                RadioStationStore.mergeKnownStations(applicationContext, stations)
+            } else {
                 RadioStationStore.mergeKnownStations(applicationContext, stations)
             }
             if (stations.isEmpty()) return@withContext Result.success()
