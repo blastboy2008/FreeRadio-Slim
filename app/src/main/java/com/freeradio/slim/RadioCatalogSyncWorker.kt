@@ -94,7 +94,8 @@ class RadioCatalogSyncWorker(
                 }
 
                 if (!preferences.getBoolean("catalog_iprd_seeded", false)) {
-                    val iprdStations = repository.loadIprdFullCatalog()
+                    val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
+                    val iprdStations = repository.loadIprdFullCatalog().filterNot { it.id in removedIds }
                     database.upsertStations(iprdStations)
                     val popularCountries = listOf(
                         "RU", "US", "GB", "DE", "FR", "KZ", "CA", "AU", "JP", "UA",
@@ -106,9 +107,10 @@ class RadioCatalogSyncWorker(
                         val countryStations = runCatching {
                             repository.loadIprdCountryCatalog(code)
                         }.getOrDefault(emptyList())
-                        if (countryStations.isNotEmpty()) {
-                            database.upsertStations(countryStations)
-                            countryImported += countryStations.size
+                        val allowedStations = countryStations.filterNot { it.id in removedIds }
+                        if (allowedStations.isNotEmpty()) {
+                            database.upsertStations(allowedStations)
+                            countryImported += allowedStations.size
                         }
                     }
                     preferences.edit()
@@ -128,7 +130,9 @@ class RadioCatalogSyncWorker(
                         completed = true
                         break
                     }
-                    database.upsertStations(page)
+                    val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
+                    val allowedPage = page.filterNot { it.id in removedIds }
+                    database.upsertStations(allowedPage)
                     imported += page.size
                     offset += page.size
                     preferences.edit().putInt("catalog_initial_offset", offset).apply()
