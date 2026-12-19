@@ -81,6 +81,22 @@ class RadioBrowserRepository {
         return result
     }
 
+    /** One-time country-specific IPRD imports, used to fill country metadata. */
+    fun loadIprdCountryCatalog(countryCode: String, language: String = "en"): List<Station> {
+        val code = countryCode.uppercase(Locale.ROOT)
+        if (code.length != 2) return emptyList()
+        val locale = if (language == "ru") Locale("ru") else Locale.ENGLISH
+        val name = Locale("", code).getDisplayCountry(locale).ifBlank { code }
+        val playlistUrl = "$iprdBase/by_country/" + code.lowercase(Locale.ROOT) + ".m3u"
+        return parseM3u(
+            text = fetchText(playlistUrl),
+            source = "IPRD",
+            countryCode = code,
+            countryName = name,
+            groupIsGenre = true
+        )
+    }
+
     /** One-time import of the IPRD all-stations M3U snapshot. */
     fun loadIprdFullCatalog(): List<Station> = parseM3u(
         text = fetchText("$iprdBase/all_stations.m3u"),
