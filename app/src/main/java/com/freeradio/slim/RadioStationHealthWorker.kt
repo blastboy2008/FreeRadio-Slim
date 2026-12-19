@@ -11,12 +11,16 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
-import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 object RadioStationStore {
@@ -203,12 +207,6 @@ class RadioStationHealthWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    private val apiClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(12, TimeUnit.SECONDS)
-        .build()
-
     private val probeClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(4, TimeUnit.SECONDS)
@@ -217,31 +215,20 @@ class RadioStationHealthWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
-            val dueStations = RadioStationStore.readStationsForHealth(applicationContext, limit = 300)
+            val currentTime = System.currentTimeMillis()
+            val brokenIds = RadioBrowserRepository().loadBrokenStationUuids()
+            RadioCatalogDatabase.get(applicationContext).updateRadioBrowserHealth(brokenIds, currentTime)
+
+            val dueStations = RadioStationStore.readStationsForHealth(applicationContext, limit = 1000)
             if (dueStations.isEmpty()) return@withContext Result.success()
 
-            val currentTime = System.currentTimeMillis()
             val dueIds = dueStations.map { it.id }.toSet()
             val previousHealth = RadioStationStore.readHealth(applicationContext, dueIds).toMutableMap()
-            val radioBrowserStations = dueStations.filter { it.id.matches(Regex("(?i)[0-9a-f-]{36}")) }
-            val currentStatus = loadRadioBrowserStatus(radioBrowserStations)
-                ?: return@withContext Result.retry()
+            val probeResults = probeStations(dueStations)
 
             val expired = mutableSetOf<String>()
             dueStations.forEach { station ->
-                val isRadioBrowserId = station.id.matches(Regex("(?i)[0-9a-f-]{36}"))
-                val working = if (isRadioBrowserId) {
-                    val status = currentStatus[station.id] ?: return@forEach
-                    val checkedAt = status.second
-                    // Ignore stale server results. Unknown status must not count as a failure.
-                    if (checkedAt <= 0L || currentTime - checkedAt > 48L * 60L * 60L * 1000L) {
-                        return@forEach
-                    }
-                    status.first
-                } else {
-                    probeCustomStation(station.url)
-                }
-
+                val working = probeResults[station.id] ?: return@forEach
                 val old = previousHealth[station.id]
                 if (working) {
                     previousHealth[station.id] = StationHealth(
@@ -250,11 +237,8 @@ class RadioStationHealthWorker(
                         lastCheckedAt = currentTime
                     )
                 } else {
-                    val consecutiveObservation = old != null &&
-                        old.failedSince > 0L &&
-                        old.lastCheckedAt > 0L &&
-                        currentTime - old.lastCheckedAt <= 48L * 60L * 60L * 1000L
-                    val failedSince = if (consecutiveObservation) old!!.failedSince else currentTime
+                    // Keep the first observed failure time; a later successful probe clears it.
+                    val failedSince = old?.failedSince?.takeIf { it > 0L } ?: currentTime
                     val state = StationHealth(
                         working = false,
                         failedSince = failedSince,
@@ -276,49 +260,15 @@ class RadioStationHealthWorker(
         }
     }
 
-    private fun loadRadioBrowserStatus(
-        stations: List<Station>
-    ): Map<String, Pair<Boolean, Long>>? {
-        if (stations.isEmpty()) return emptyMap()
-        val result = mutableMapOf<String, Pair<Boolean, Long>>()
-        val uuidStations = stations.filter { it.id.matches(Regex("(?i)[0-9a-f-]{36}")) }
-
-        uuidStations.chunked(100).forEach { batch ->
-            val uuids = batch.joinToString(",") { it.id }
-            val request = Request.Builder()
-                .url("https://de1.api.radio-browser.info/json/stations/byuuid?uuids=$uuids")
-                .header("User-Agent", "FreeRadio-Slim/1.1")
-                .build()
-            apiClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) error("Radio Browser HTTP ${response.code}")
-                val array = JSONArray(response.body?.string().orEmpty())
-                for (index in 0 until array.length()) {
-                    val item = array.optJSONObject(index) ?: continue
-                    val id = item.optString("stationuuid")
-                    if (id.isBlank() || !item.has("lastcheckok")) continue
-                    val time = parseTime(item.optString("lastchecktime_iso8601"))
-                        .takeIf { it > 0L }
-                        ?: parseTime(item.optString("lastchecktime"))
-                    if (time > 0L) result[id] = (item.optInt("lastcheckok") == 1) to time
+    private suspend fun probeStations(stations: List<Station>): Map<String, Boolean> = coroutineScope {
+        val semaphore = Semaphore(40)
+        stations.map { station ->
+            async(Dispatchers.IO) {
+                semaphore.withPermit {
+                    station.id to probeCustomStation(station.url)
                 }
             }
-        }
-        return result
-    }
-
-    private fun parseTime(value: String): Long {
-        if (value.isBlank()) return 0L
-        return try {
-            Instant.parse(value).toEpochMilli()
-        } catch (_: Exception) {
-            try {
-                java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
-                    .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
-                    .parse(value)?.time ?: 0L
-            } catch (_: Exception) {
-                0L
-            }
-        }
+        }.awaitAll().toMap()
     }
 
     private fun probeCustomStation(url: String): Boolean {
