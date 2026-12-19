@@ -62,7 +62,12 @@ private val russianStrings = mapOf(
     "status_online" to "Работает",
     "remove_after_week" to "Удалится, если не заработает за 7 дней",
     "select_country_hint" to "Показывать станции выбранной страны",
-    "stations_count" to "{count} станций"
+    "stations_count" to "{count} станций",
+    "my_station" to "Моя станция",
+    "imported_playlist" to "Импортированный плейлист",
+    "refresh" to "Обновить",
+    "untitled" to "Без названия",
+    "unknown_artist" to "Неизвестный исполнитель"
 )
 
 private val englishStrings = mapOf(
@@ -127,7 +132,12 @@ private val englishStrings = mapOf(
     "status_online" to "Online",
     "remove_after_week" to "Will be removed if it does not recover within 7 days",
     "select_country_hint" to "Show stations from the selected country",
-    "stations_count" to "{count} stations"
+    "stations_count" to "{count} stations",
+    "my_station" to "My station",
+    "imported_playlist" to "Imported playlist",
+    "refresh" to "Refresh",
+    "untitled" to "Untitled",
+    "unknown_artist" to "Unknown artist"
 )
 
 fun tr(language: String, key: String, vararg values: Pair<String, String>): String {
