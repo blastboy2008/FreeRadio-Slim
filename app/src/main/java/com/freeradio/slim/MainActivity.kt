@@ -861,6 +861,7 @@ private fun LocalMusicScreen(
     }
 
     Text(tr(language, "local_music_title"), style = MaterialTheme.typography.titleLarge)
+    Text(tr(language, "tracks_min_duration"), color = AppMuted, style = MaterialTheme.typography.labelSmall)
     if (tracks.isEmpty()) {
         Text(tr(language, "local_music_empty"), color = AppMuted)
     } else {
