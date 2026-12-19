@@ -7,7 +7,9 @@ import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Metadata
 import androidx.media3.common.Player
+import androidx.media3.extractor.metadata.icy.IcyInfo
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.session.MediaSession
@@ -20,6 +22,7 @@ class RadioPlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var tier = BufferTier.QUICK
     private var failures = 0
+    private var lastIcyTitle = ""
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
@@ -47,8 +50,48 @@ class RadioPlaybackService : MediaSessionService() {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY) failures = 0
                 }
+
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    lastIcyTitle = ""
+                }
+
+                override fun onMetadata(metadata: Metadata) {
+                    val info = (0 until metadata.length)
+                        .mapNotNull { metadata[it] as? IcyInfo }
+                        .lastOrNull() ?: return
+                    val rawTitle = info.title?.trim().orEmpty()
+                    if (rawTitle.isBlank() || rawTitle == lastIcyTitle) return
+                    updateNowPlayingMetadata(rawTitle)
+                }
             })
         }
+    }
+
+    private fun updateNowPlayingMetadata(rawTitle: String) {
+        val index = player.currentMediaItemIndex
+        val currentItem = player.currentMediaItem ?: return
+        if (index == C.INDEX_UNSET) return
+
+        lastIcyTitle = rawTitle
+        val parts = rawTitle.split(Regex("\\s[-–—]\\s"), limit = 2)
+        val stationName = currentItem.mediaMetadata.album?.toString()
+            ?: currentItem.mediaMetadata.title?.toString()
+            ?: "Internet radio"
+        val updatedMetadata = currentItem.mediaMetadata.buildUpon()
+            .setTitle(if (parts.size == 2) parts[1].trim() else rawTitle)
+            .setArtist(
+                if (parts.size == 2) parts[0].trim()
+                else currentItem.mediaMetadata.artist?.toString() ?: stationName
+            )
+            .setAlbum(stationName)
+            .build()
+
+        // Same stream URL, metadata only: ExoPlayer can keep the active MediaSource
+        // and update MediaSession/lock-screen metadata without restarting playback.
+        player.replaceMediaItem(
+            index,
+            currentItem.buildUpon().setMediaMetadata(updatedMetadata).build()
+        )
     }
 
     fun prepareNext(station: Station) {
