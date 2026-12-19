@@ -283,10 +283,20 @@ class RadioCatalogDatabase private constructor(context: Context) :
             args += it.uppercase(Locale.ROOT)
         }
         genreTag?.takeIf { it.isNotBlank() }?.let {
-            val tag = it.lowercase(Locale.ROOT).replace("|", "").trim()
-            clauses += "(LOWER(genre_tags) LIKE ? OR LOWER(genre) LIKE ?)"
-            args += "%|$tag|%"
-            args += "%$tag%"
+            val normalized = it.lowercase(Locale.ROOT)
+                .replace("|", "")
+                .replace('-', ' ')
+                .replace('_', ' ')
+                .trim()
+            val variants = setOf(
+                normalized,
+                normalized.replace(' ', '-'),
+                normalized.replace(' ', '_')
+            ).filter { tag -> tag.isNotBlank() }
+            val tagMatches = variants.joinToString(" OR ") { "LOWER(genre_tags) LIKE ?" }
+            clauses += "($tagMatches OR LOWER(genre) LIKE ?)"
+            variants.forEach { tag -> args += "%|$tag|%" }
+            args += "%$normalized%"
         }
         search.takeIf { it.isNotBlank() }?.let {
             clauses += "(name LIKE ? OR country LIKE ? OR genre_tags LIKE ?)"
