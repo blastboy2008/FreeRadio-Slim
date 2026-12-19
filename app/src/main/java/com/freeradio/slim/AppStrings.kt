@@ -68,7 +68,8 @@ private val russianStrings = mapOf(
     "refresh" to "Обновить",
     "untitled" to "Без названия",
     "unknown_artist" to "Неизвестный исполнитель",
-    "load_more" to "Загрузить ещё"
+    "load_more" to "Загрузить ещё",
+    "catalog_loading_background" to "Каталог загружается в фоне. Станции появятся здесь автоматически."
 )
 
 private val englishStrings = mapOf(
@@ -139,7 +140,8 @@ private val englishStrings = mapOf(
     "refresh" to "Refresh",
     "untitled" to "Untitled",
     "unknown_artist" to "Unknown artist",
-    "load_more" to "Load more"
+    "load_more" to "Load more",
+    "catalog_loading_background" to "The catalogue is loading in the background. Stations will appear here automatically."
 )
 
 fun tr(language: String, key: String, vararg values: Pair<String, String>): String {
