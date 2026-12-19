@@ -23,7 +23,7 @@ FreeRadio-Slim is a dark-themed Android internet radio app built with Kotlin, Je
 - After the initial import, sync uses the Radio Browser `lastchangeuuid` cursor and downloads only changed records, not the full catalogue again.
 - The initial local catalogue combines the working Radio Browser list, the IPRD full-playlist snapshot, and separate IPRD country playlists for 25 popular countries, including Russia, the United States and Kazakhstan; duplicate streams are merged by URL.
 - The playback queue is exposed through Android MediaSession, enabling previous/next station and Play/Pause controls on the lock screen.
-- When a station provides ICY metadata, the current song title is shown in the app and Android media controls.
+- When a station provides ICY or ID3 metadata, the current song title and artist are shown in the app and Android media controls.
 - Daily background station status refresh.
 - Unavailable stations are displayed in grey. They are removed from the local catalogue and favorites after seven days of continuous reported failure; stations that recover are restored automatically.
 
