@@ -83,6 +83,7 @@ private fun FreeRadioApp(context: Context) {
 
     var language by remember { mutableStateOf(prefs.getString("language", "ru") ?: "ru") }
     var stations by remember { mutableStateOf<List<Station>>(emptyList()) }
+    var knownStations by remember { mutableStateOf(RadioStationStore.readKnownStations(context)) }
     var countries by remember { mutableStateOf<List<RadioCountry>>(emptyList()) }
     var selectedCountryCode by remember { mutableStateOf(prefs.getString("selected_country_code", "") ?: "") }
     var selectedCountry by remember { mutableStateOf<RadioCountry?>(null) }
@@ -154,7 +155,9 @@ private fun FreeRadioApp(context: Context) {
                     countryCode = countryCode
                 )
                 RadioStationStore.mergeKnownStations(context, result)
+                val savedStations = RadioStationStore.readKnownStations(context)
                 scope.launch {
+                    knownStations = savedStations
                     stations = result
                     health = RadioStationStore.readHealth(context)
                     status = tr(locale, "found_stations", "count" to result.size.toString())
@@ -194,6 +197,7 @@ private fun FreeRadioApp(context: Context) {
             kotlinx.coroutines.delay(60_000)
             health = RadioStationStore.readHealth(context)
             customStations = RadioStationStore.readCustomStations(context)
+            knownStations = RadioStationStore.readKnownStations(context)
             favorites = RadioStationStore.readFavorites(context)
         }
     }
@@ -355,7 +359,7 @@ private fun FreeRadioApp(context: Context) {
                     }
 
                     "favorites" -> {
-                        val favoriteStations = (stations + customStations)
+                        val favoriteStations = (knownStations + stations + customStations)
                             .distinctBy { it.id }
                             .filter { it.id in favorites }
                         StationList(
@@ -398,6 +402,7 @@ private fun FreeRadioApp(context: Context) {
                             )
                             customStations = (customStations.filterNot { it.url == url } + station)
                             RadioStationStore.saveCustomStations(context, customStations)
+                            knownStations = RadioStationStore.readKnownStations(context)
                             showMine = true
                             showAddDialog = false
                         }
