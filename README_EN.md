@@ -90,7 +90,9 @@ The workflow creates a **debug APK for testing**. Public distribution requires a
 - `README.md` — Russian documentation.
 - `README_EN.md` — this English documentation.
 
-## API references
+## Data sources and references
 
-- [Radio Browser API](https://docs.radio-browser.info/)
-- [Android WorkManager periodic work](https://developer.android.com/reference/androidx/work/PeriodicWorkRequest)
+- [Radio Browser API and station directory](https://docs.radio-browser.info/) — primary directory and daily stream health status.
+- [IPRD radio directory](https://github.com/iprd-org/iprd) — initial M3U snapshot and country playlists.
+- [72FM radio playlists](https://github.com/AlonDrilich/radio-playlists) — genre and country playlist index.
+- [Android WorkManager](https://developer.android.com/reference/androidx/work/PeriodicWorkRequest) — background work scheduling.
