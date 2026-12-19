@@ -21,7 +21,7 @@ FreeRadio-Slim is a dark-themed Android internet radio app built with Kotlin, Je
 - Russian and English application UI. The selected language is saved on the device.
 - The full catalogue is downloaded once in the background and stored locally in SQLite.
 - After the initial import, sync uses the Radio Browser `lastchangeuuid` cursor and downloads only changed records, not the full catalogue again.
-- The initial local catalogue combines the complete working Radio Browser list with an IPRD full-playlist snapshot; duplicate streams are merged by URL.
+- The initial local catalogue combines the working Radio Browser list, the IPRD full-playlist snapshot, and separate IPRD country playlists for 25 popular countries, including Russia, the United States and Kazakhstan; duplicate streams are merged by URL.
 - The playback queue is exposed through Android MediaSession, enabling previous/next station and Play/Pause controls on the lock screen.
 - When a station provides ICY metadata, the current song title is shown in the app and Android media controls.
 - Daily background station status refresh.
@@ -33,9 +33,9 @@ After first launch, the app schedules an initial background catalogue import. Ra
 
 After the first import, the app stores the latest `changeuuid` and checks once per day for updates using the Radio Browser `/stations/changed` cursor API. Only new and changed records are fetched in batches; previous catalogue pages are not downloaded again. 72FM supplies country and genre playlist metadata, while Radio Browser is the source for daily incremental catalogue updates.
 
-For Radio Browser directory stations, the app reads the directory's `lastcheckok` and `lastchecktime` fields. Radio Browser documents that its service checks streams at least daily and reports the online state. For custom stations, the app checks the direct stream URL using a lightweight HTTP HEAD request, with a small ranged GET fallback.
+For Radio Browser directory stations, the app reads the daily `/stations/broken` list. Radio Browser documents that its service checks streams at least once per day. The local status of all Radio Browser stations is updated from that list in one request. Additional IPRD and user-provided streams are probed in batches using HTTP HEAD, with a small ranged GET fallback when HEAD is unsupported.
 
-When a station is first detected as unavailable, the app stores the failure start time. A successful later check clears that timer. If it remains unavailable for seven days, the station is removed from the local catalogue, the custom station list (if applicable), and favorites.
+When a station is first detected as unavailable, the app stores the failure start time. A successful later check clears that timer. If it remains unavailable for seven days after the first observed failure, it is removed from the local catalogue, custom station list (if applicable), and favorites. IPRD-only and user-added streams are checked in batches, so their removal may occur later than seven calendar days.
 
 **Scheduling note:** Android WorkManager periodic tasks are not exact alarms. Android may delay a check because of battery optimizations, Doze mode, or the network constraint. The app therefore removes a station only after it has actually observed an uninterrupted seven-day failure period, not simply because the device was offline for a week.
 
