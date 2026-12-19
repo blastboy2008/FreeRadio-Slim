@@ -237,11 +237,11 @@ class RadioStationHealthWorker(
 
             val currentTime = System.currentTimeMillis()
             val previousHealth = RadioStationStore.readHealth(applicationContext).toMutableMap()
-            val radioBrowserStations = stations.filter { it.id.matches(Regex("(?i)[0-9a-f-]{36}")) }
+            // Check oldest/never-checked entries first; this limits direct probes on large imported lists.
+            val dueStations = stations.sortedBy { previousHealth[it.id]?.lastCheckedAt ?: 0L }.take(100)
+            val radioBrowserStations = dueStations.filter { it.id.matches(Regex("(?i)[0-9a-f-]{36}")) }
             val currentStatus = loadRadioBrowserStatus(radioBrowserStations)
                 ?: return@withContext Result.retry()
-            // Limit direct probes per run; oldest/never-checked catalog entries are checked first.
-            val dueStations = stations.sortedBy { previousHealth[it.id]?.lastCheckedAt ?: 0L }.take(200)
 
             val expired = mutableSetOf<String>()
             dueStations.forEach { station ->
