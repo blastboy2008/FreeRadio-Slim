@@ -12,7 +12,9 @@ data class Station(
     val lastCheckOk: Boolean? = null,
     val isCustom: Boolean = false,
     val genreTags: List<String> = emptyList(),
-    val source: String = "Radio Browser"
+    val source: String = "Radio Browser",
+    val changeUuid: String = "",
+    val lastChangeTime: String = ""
 )
 
 data class TrackFile(
