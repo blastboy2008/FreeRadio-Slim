@@ -12,6 +12,10 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.time.Instant
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 object RadioCatalogSyncScheduler {
@@ -90,7 +94,10 @@ class RadioCatalogSyncWorker(
                 if (cursor.isNullOrBlank()) {
                     cursor = repository.loadLatestChangeUuid()
                         ?: return@withContext Result.retry()
-                    preferences.edit().putString("catalog_last_change_uuid", cursor).apply()
+                    preferences.edit()
+                        .putString("catalog_last_change_uuid", cursor)
+                        .putLong("catalog_last_sync_epoch_ms", System.currentTimeMillis())
+                        .apply()
                 }
 
                 if (!preferences.getBoolean("catalog_iprd_seeded", false)) {
@@ -147,10 +154,26 @@ class RadioCatalogSyncWorker(
                     return@withContext Result.retry()
                 }
 
+                val syncStartedAt = System.currentTimeMillis()
+                val lastSyncAt = preferences.getLong("catalog_last_sync_epoch_ms", syncStartedAt)
+                val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
+                syncRecentStationRecords(repository, database, removedIds, lastSyncAt)
+                var currentCursor = preferences.getString("catalog_last_change_uuid", cursor).orEmpty()
+                repeat(20) {
+                    val (changedIds, nextCursor) = repository.loadChangedStationUuids(currentCursor, pageSize)
+                    if (changedIds.isEmpty() || nextCursor.isNullOrBlank() || nextCursor == currentCursor) return@repeat
+                    val changedStations = repository.loadStationsByUuids(changedIds)
+                    database.upsertStations(changedStations.filterNot { it.id in removedIds })
+                    currentCursor = nextCursor
+                    preferences.edit().putString("catalog_last_change_uuid", currentCursor).apply()
+                    if (changedIds.size < pageSize) return@repeat
+                }
+
                 preferences.edit()
                     .putBoolean("catalog_initial_complete", true)
                     .putLong("catalog_initial_completed_at", System.currentTimeMillis())
                     .putLong("catalog_last_sync_at", System.currentTimeMillis())
+                    .putLong("catalog_last_sync_epoch_ms", syncStartedAt)
                     .apply()
 
                 val constraints = Constraints.Builder()
@@ -160,11 +183,19 @@ class RadioCatalogSyncWorker(
                 return@withContext Result.success()
             }
 
+            val syncStartedAt = System.currentTimeMillis()
+            val lastSyncAt = preferences.getLong(
+                "catalog_last_sync_epoch_ms",
+                preferences.getLong("catalog_initial_completed_at", syncStartedAt)
+            )
+            val removed = RadioStationStore.readRemovedStationIds(applicationContext)
+            val recentCount = syncRecentStationRecords(repository, database, removed, lastSyncAt)
+
             var cursor = preferences.getString("catalog_last_change_uuid", null)
                 ?: repository.loadLatestChangeUuid()
                 ?: return@withContext Result.retry()
 
-            var processedChanges = 0
+            var processedChanges = recentCount
             var batches = 0
             while (batches < 20) {
                 val (changedIds, nextCursor) = repository.loadChangedStationUuids(cursor, pageSize)
@@ -172,7 +203,6 @@ class RadioCatalogSyncWorker(
 
                 val changedStations = repository.loadStationsByUuids(changedIds)
                 if (changedStations.isNotEmpty()) {
-                    val removed = RadioStationStore.readRemovedStationIds(applicationContext)
                     database.upsertStations(changedStations.filterNot { it.id in removed })
                 }
 
@@ -185,11 +215,56 @@ class RadioCatalogSyncWorker(
 
             preferences.edit()
                 .putLong("catalog_last_sync_at", System.currentTimeMillis())
+                .putLong("catalog_last_sync_epoch_ms", syncStartedAt)
                 .putInt("catalog_last_sync_changes", processedChanges)
                 .apply()
             Result.success()
         } catch (_: Exception) {
             Result.retry()
+        }
+    }
+    private fun syncRecentStationRecords(
+        repository: RadioBrowserRepository,
+        database: RadioCatalogDatabase,
+        removedIds: Set<String>,
+        lastSyncAt: Long
+    ): Int {
+        var offset = 0
+        var imported = 0
+        var batches = 0
+        val pageSize = 1000
+
+        while (batches < 100) {
+            val page = repository.loadRecentlyChangedStations(offset, pageSize)
+            if (page.isEmpty()) break
+
+            val newOrChanged = page.filter { parseChangeTime(it.lastChangeTime) > lastSyncAt }
+            if (newOrChanged.isNotEmpty()) {
+                database.upsertStations(newOrChanged.filterNot { it.id in removedIds })
+                imported += newOrChanged.size
+            }
+
+            val oldestOnPage = page.map { parseChangeTime(it.lastChangeTime) }.filter { it > 0L }.minOrNull() ?: 0L
+            if (page.size < pageSize || oldestOnPage <= lastSyncAt) break
+
+            offset += page.size
+            batches++
+        }
+        return imported
+    }
+
+    private fun parseChangeTime(value: String): Long {
+        if (value.isBlank()) return 0L
+        return try {
+            Instant.parse(value).toEpochMilli()
+        } catch (_: Exception) {
+            try {
+                SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+                    .apply { timeZone = TimeZone.getTimeZone("UTC") }
+                    .parse(value)?.time ?: 0L
+            } catch (_: Exception) {
+                0L
+            }
         }
     }
 }
