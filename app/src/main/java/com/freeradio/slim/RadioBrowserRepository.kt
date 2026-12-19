@@ -47,6 +47,15 @@ class RadioBrowserRepository {
         }.toSet()
     }
 
+    /** Current station records ordered by most recent change, used for small timestamp deltas. */
+    fun loadRecentlyChangedStations(offset: Int = 0, limit: Int = 1000): List<Station> {
+        val safeLimit = limit.coerceIn(1, 5000)
+        val url = "$base/stations/lastchange?limit=" + safeLimit +
+            "&offset=" + offset.coerceAtLeast(0) +
+            "&order=changetimestamp&reverse=true"
+        return parseRadioBrowserArray(fetchJsonArray(url))
+    }
+
     /** Returns the newest change UUID used as the incremental sync cursor. */
     fun loadLatestChangeUuid(): String? {
         val array = fetchJsonArray("$base/stations/lastchange?limit=1&order=changetimestamp&reverse=true")
