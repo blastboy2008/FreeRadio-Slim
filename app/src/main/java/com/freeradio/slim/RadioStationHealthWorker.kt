@@ -40,6 +40,8 @@ object RadioStationStore {
         .put("countryCode", station.countryCode)
         .put("lastCheckOk", station.lastCheckOk)
         .put("isCustom", station.isCustom)
+        .put("genreTags", JSONArray(station.genreTags))
+        .put("source", station.source)
 
     fun stationFromJson(item: JSONObject): Station = Station(
         id = item.optString("id"),
@@ -51,7 +53,11 @@ object RadioStationStore {
         codec = item.optString("codec"),
         countryCode = item.optString("countryCode"),
         lastCheckOk = if (item.isNull("lastCheckOk")) null else item.optBoolean("lastCheckOk"),
-        isCustom = item.optBoolean("isCustom", false)
+        isCustom = item.optBoolean("isCustom", false),
+        genreTags = item.optJSONArray("genreTags")?.let { array ->
+            (0 until array.length()).mapNotNull { array.optString(it).takeIf { tag -> tag.isNotBlank() } }
+        } ?: emptyList(),
+        source = item.optString("source", "Radio Browser")
     )
 
     fun readKnownStations(context: Context): List<Station> = readStationArray(context, KNOWN_STATIONS)
@@ -64,9 +70,19 @@ object RadioStationStore {
 
     fun mergeKnownStations(context: Context, incoming: List<Station>) {
         val merged = LinkedHashMap<String, Station>()
-        readKnownStations(context).forEach { merged[it.id] = it }
-        incoming.forEach { merged[it.id] = it }
-        saveKnownStations(context, merged.values.toList().takeLast(1500))
+        (readKnownStations(context) + incoming).forEach { station ->
+            val key = station.url.trim().lowercase(java.util.Locale.ROOT)
+            val old = merged[key]
+            merged[key] = if (old == null) station else old.copy(
+                genreTags = (old.genreTags + station.genreTags).distinct(),
+                genre = old.genre.ifBlank { station.genre },
+                country = old.country.ifBlank { station.country },
+                countryCode = old.countryCode.ifBlank { station.countryCode },
+                bitrate = if (old.bitrate > 0) old.bitrate else station.bitrate,
+                source = listOf(old.source, station.source).distinct().joinToString(" + ")
+            )
+        }
+        saveKnownStations(context, merged.values.toList().takeLast(5000))
     }
 
     fun readCustomStations(context: Context): List<Station> = readStationArray(context, CUSTOM_STATIONS).map { it.copy(isCustom = true) }
@@ -221,14 +237,16 @@ class RadioStationHealthWorker(
 
             val currentTime = System.currentTimeMillis()
             val previousHealth = RadioStationStore.readHealth(applicationContext).toMutableMap()
-            val currentStatus = loadRadioBrowserStatus(stations.filterNot { it.isCustom })
+            val radioBrowserStations = stations.filter { it.id.matches(Regex("(?i)[0-9a-f-]{36}")) }
+            val currentStatus = loadRadioBrowserStatus(radioBrowserStations)
                 ?: return@withContext Result.retry()
+            // Limit direct probes per run; oldest/never-checked catalog entries are checked first.
+            val dueStations = stations.sortedBy { previousHealth[it.id]?.lastCheckedAt ?: 0L }.take(200)
 
             val expired = mutableSetOf<String>()
-            stations.forEach { station ->
-                val working = if (station.isCustom) {
-                    probeCustomStation(station.url)
-                } else {
+            dueStations.forEach { station ->
+                val isRadioBrowserId = station.id.matches(Regex("(?i)[0-9a-f-]{36}"))
+                val working = if (isRadioBrowserId) {
                     val status = currentStatus[station.id] ?: return@forEach
                     val checkedAt = status.second
                     // Ignore stale server results. Unknown status must not count as a failure.
@@ -236,6 +254,8 @@ class RadioStationHealthWorker(
                         return@forEach
                     }
                     status.first
+                } else {
+                    probeCustomStation(station.url)
                 }
 
                 val old = previousHealth[station.id]
