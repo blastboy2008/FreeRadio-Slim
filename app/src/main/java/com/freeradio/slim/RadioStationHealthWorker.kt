@@ -25,6 +25,7 @@ object RadioStationStore {
     private const val STATION_HEALTH = "station_health"
     private const val CUSTOM_STATIONS = "custom_stations"
     private const val FAVORITES = "favorites"
+    private const val REMOVED_STATIONS = "removed_station_ids"
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -81,6 +82,9 @@ object RadioStationStore {
     fun readFavorites(context: Context): Set<String> =
         prefs(context).getStringSet(FAVORITES, emptySet())?.toSet() ?: emptySet()
 
+    fun readRemovedStationIds(context: Context): Set<String> =
+        prefs(context).getStringSet(REMOVED_STATIONS, emptySet())?.toSet() ?: emptySet()
+
     fun saveFavorites(context: Context, favorites: Set<String>) {
         prefs(context).edit().putStringSet(FAVORITES, favorites).apply()
     }
@@ -119,6 +123,8 @@ object RadioStationStore {
 
     fun removeStations(context: Context, ids: Set<String>) {
         if (ids.isEmpty()) return
+        val removedIds = readRemovedStationIds(context) + ids
+        prefs(context).edit().putStringSet(REMOVED_STATIONS, removedIds).apply()
         saveKnownStations(context, readKnownStations(context).filterNot { it.id in ids })
         saveCustomStationsWithoutMerging(context, readCustomStations(context).filterNot { it.id in ids })
         saveFavorites(context, readFavorites(context) - ids)
@@ -203,7 +209,8 @@ class RadioStationHealthWorker(
             var stations = (RadioStationStore.readKnownStations(applicationContext) + RadioStationStore.readCustomStations(applicationContext))
                 .distinctBy { it.id }
             if (stations.isEmpty()) {
-                stations = RadioBrowserRepository().loadStations()
+                val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
+                stations = RadioBrowserRepository().loadStations().filterNot { it.id in removedIds }
                 RadioStationStore.mergeKnownStations(applicationContext, stations)
             } else {
                 RadioStationStore.mergeKnownStations(applicationContext, stations)
