@@ -149,11 +149,12 @@ private fun FreeRadioApp(context: Context) {
         val locale = language
         executor.execute {
             try {
+                val removedIds = RadioStationStore.readRemovedStationIds(context)
                 val result = repo.loadStations(
                     genre = genreTag.takeIf { it.isNotBlank() },
                     search = searchText,
                     countryCode = countryCode
-                )
+                ).filterNot { it.id in removedIds }
                 RadioStationStore.mergeKnownStations(context, result)
                 val savedStations = RadioStationStore.readKnownStations(context)
                 scope.launch {
@@ -489,7 +490,7 @@ private fun StationList(
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         items(stations, key = { it.id }) { station ->
-            val isOffline = station.lastCheckOk?.not() ?: (health[station.id]?.working == false)
+            val isOffline = health[station.id]?.working == false
             val failedSince = health[station.id]?.failedSince ?: 0L
             val failedDays = if (failedSince > 0L) {
                 ((System.currentTimeMillis() - failedSince) / DAY_MS).toInt().coerceAtLeast(0)
