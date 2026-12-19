@@ -858,7 +858,7 @@ private fun parsePlaylist(content: String, language: String): List<Station> {
                     id = "custom:" + line.hashCode(),
                     name = pendingName ?: line,
                     url = line,
-                    genre = "Imported playlist",
+                    genre = tr(language, "imported_playlist"),
                     isCustom = true
                 )
                 pendingName = null
