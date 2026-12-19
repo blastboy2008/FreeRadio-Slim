@@ -605,7 +605,9 @@ private fun mediaItem(station: Station): MediaItem =
         .setMediaMetadata(
             MediaMetadata.Builder()
                 .setTitle(station.name)
+                .setDisplayTitle(station.name)
                 .setArtist(station.country.ifBlank { station.genre })
+                .setArtworkUri(Uri.parse("android.resource://com.freeradio.slim/drawable/ic_freeradio_launcher"))
                 .build()
         )
         .build()
