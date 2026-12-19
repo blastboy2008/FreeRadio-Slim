@@ -111,7 +111,7 @@ private fun FreeRadioApp(context: Context) {
                         context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                             ?: error("Cannot read selected file")
                     }
-                    val imported = parsePlaylist(playlistText)
+                    val imported = parsePlaylist(playlistText, language)
                     if (imported.isEmpty()) {
                         status = tr(language, "playlist_no_urls")
                     } else {
@@ -246,7 +246,7 @@ private fun FreeRadioApp(context: Context) {
                         Text(tr(language, "subtitle"), color = AppMuted, style = MaterialTheme.typography.labelMedium)
                     }
                     IconButton(onClick = { refreshCatalog() }) {
-                        Icon(Icons.Default.Refresh, "Refresh")
+                        Icon(Icons.Default.Refresh, tr(language, "refresh"))
                     }
                 }
 
@@ -682,8 +682,8 @@ private fun LocalMusicScreen(
                     val uri = android.content.ContentUris.withAppendedId(collection, id).toString()
                     list += TrackFile(
                         uri = uri,
-                        title = cursor.getString(1) ?: "Untitled",
-                        artist = cursor.getString(2) ?: "Unknown artist",
+                        title = cursor.getString(1) ?: tr(language, "untitled"),
+                        artist = cursor.getString(2) ?: tr(language, "unknown_artist"),
                         album = cursor.getString(3) ?: ""
                     )
                 }
@@ -822,14 +822,14 @@ private fun SettingsScreen(
     }
 }
 
-private fun parsePlaylist(content: String): List<Station> {
+private fun parsePlaylist(content: String, language: String): List<Station> {
     val lines = content.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
     val result = mutableListOf<Station>()
     var pendingName: String? = null
     lines.forEach { line ->
         when {
             line.startsWith("#EXTINF", true) -> {
-                pendingName = line.substringAfterLast(',').trim().ifBlank { "My station" }
+                pendingName = line.substringAfterLast(',').trim().ifBlank { tr(language, "my_station") }
             }
             line.startsWith("File", true) && line.contains("=") -> {
                 val url = line.substringAfter("=").trim()
@@ -842,7 +842,7 @@ private fun parsePlaylist(content: String): List<Station> {
                         id = "custom:" + url.hashCode(),
                         name = title,
                         url = url,
-                        genre = "Imported playlist",
+                        genre = tr(language, "imported_playlist"),
                         isCustom = true
                     )
                     pendingName = null
