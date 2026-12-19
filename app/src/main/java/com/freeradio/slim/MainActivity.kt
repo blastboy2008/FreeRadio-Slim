@@ -7,52 +7,68 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
-import android.net.Uri
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
-import org.json.JSONArray
-import org.json.JSONObject
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.MoreExecutors
-import kotlinx.coroutines.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.util.concurrent.Executors
 
-private val Bg = Color(0xFF101216)
-private val Panel = Color(0xFF1A1E25)
-private val Accent = Color(0xFF8A83D8)
-private val Muted = Color(0xFF9BA2AE)
+private val AppBackground = Color(0xFF101216)
+private val AppPanel = Color(0xFF1A1E25)
+private val AppAccent = Color(0xFF8A83D8)
+private val AppMuted = Color(0xFF9BA2AE)
+private val OfflineGray = Color(0xFF363A40)
+private const val DAY_MS = 24L * 60L * 60L * 1000L
 
 class MainActivity : ComponentActivity() {
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private val askAudio = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-        val audioPermission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
-        if (checkSelfPermission(audioPermission) != PackageManager.PERMISSION_GRANTED) askAudio.launch(audioPermission)
+        }
+
+        val audioPermission = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (checkSelfPermission(audioPermission) != PackageManager.PERMISSION_GRANTED) {
+            askAudio.launch(audioPermission)
+        }
+
+        RadioHealthScheduler.schedule(this)
         startService(Intent(this, RadioPlaybackService::class.java))
         setContent { FreeRadioApp(this) }
     }
@@ -63,41 +79,49 @@ private fun FreeRadioApp(context: Context) {
     val repo = remember { RadioBrowserRepository() }
     val executor = remember { Executors.newSingleThreadExecutor() }
     val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences(RadioStationStore.PREFS, Context.MODE_PRIVATE) }
+
+    var language by remember { mutableStateOf(prefs.getString("language", "ru") ?: "ru") }
     var stations by remember { mutableStateOf<List<Station>>(emptyList()) }
-    var selectedGenre by remember { mutableStateOf("Все") }
+    var countries by remember { mutableStateOf<List<RadioCountry>>(emptyList()) }
+    var selectedCountry by remember { mutableStateOf<RadioCountry?>(null) }
+    var countryDialogOpen by remember { mutableStateOf(false) }
+    var countrySearch by remember { mutableStateOf("") }
+    var selectedGenre by remember { mutableStateOf("") }
     var search by remember { mutableStateOf("") }
     var current by remember { mutableStateOf<Station?>(null) }
-    val prefs = remember { context.getSharedPreferences("freeradio_user_data", Context.MODE_PRIVATE) }
-    var favorites by remember {
-        mutableStateOf(prefs.getStringSet("favorites", emptySet())?.toSet() ?: emptySet())
-    }
-    var customStations by remember {
-        mutableStateOf(loadCustomStations(prefs))
-    }
+    var favorites by remember { mutableStateOf(RadioStationStore.readFavorites(context)) }
+    var customStations by remember { mutableStateOf(RadioStationStore.readCustomStations(context)) }
+    var health by remember { mutableStateOf(RadioStationStore.readHealth(context)) }
     var showMine by remember { mutableStateOf(false) }
     var showAddDialog by remember { mutableStateOf(false) }
-    var tab by remember { mutableStateOf("Радио") }
-    var status by remember { mutableStateOf("Загружаем каталог…") }
+    var tab by remember { mutableStateOf("radio") }
+    var status by remember { mutableStateOf(tr(language, "loading")) }
     var controller by remember { mutableStateOf<MediaController?>(null) }
-    var eq by remember { mutableStateOf(false) }
-    val genres = remember { listOf("Все") + repo.genres() }
-    val importPlaylist = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+    val genres = remember(language) { repo.genres(language) }
+
+    val importPlaylist = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
                 try {
-                    val content = withContext(Dispatchers.IO) {
+                    val playlistText = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                            ?: error("Не удалось прочитать файл")
+                            ?: error("Cannot read selected file")
                     }
-                    val imported = parsePlaylist(content)
-                    if (imported.isEmpty()) status = "В файле не найдено ссылок на радио"
-                    else {
+                    val imported = parsePlaylist(playlistText)
+                    if (imported.isEmpty()) {
+                        status = tr(language, "playlist_no_urls")
+                    } else {
                         customStations = (customStations + imported).distinctBy { it.url }
-                        saveCustomStations(prefs, customStations)
+                        RadioStationStore.saveCustomStations(context, customStations)
                         showMine = true
-                        status = "Импортировано станций: ${imported.size}"
+                        status = tr(language, "playlist_imported", "count" to imported.size.toString())
                     }
-                } catch (e: Exception) { status = "Ошибка импорта: ${e.message}" }
+                } catch (error: Exception) {
+                    status = tr(language, "playlist_error", "error" to (error.message ?: ""))
+                }
             }
         }
     }
@@ -105,104 +129,321 @@ private fun FreeRadioApp(context: Context) {
     DisposableEffect(context) {
         val token = SessionToken(context, ComponentName(context, RadioPlaybackService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
-        future.addListener({ controller = future.get() }, MoreExecutors.directExecutor())
-        onDispose { MediaController.releaseFuture(future); executor.shutdown() }
-    }
-    fun refresh() {
-        status = "Обновление каталога…"
-        executor.execute {
-            try {
-                val result = repo.loadStations(if (selectedGenre == "Все") null else selectedGenre, search)
-                scope.launch { stations = result; status = "Найдено станций: ${result.size}" }
-            } catch (e: Exception) { scope.launch { status = e.message ?: "Ошибка загрузки" } }
+        future.addListener(
+            { controller = runCatching { future.get() }.getOrNull() },
+            MoreExecutors.directExecutor()
+        )
+        onDispose {
+            MediaController.releaseFuture(future)
+            executor.shutdown()
         }
     }
-    LaunchedEffect(selectedGenre, search) { refresh() }
 
-    MaterialTheme(colorScheme = darkColorScheme(
-        background = Bg, surface = Panel, primary = Accent, secondary = Color(0xFF77B9C9),
-        onBackground = Color(0xFFE9EAF0), onSurface = Color(0xFFE9EAF0)
-    )) {
-        Scaffold(containerColor = Bg, bottomBar = {
-            NavigationBar(containerColor = Panel) {
-                listOf("Радио", "Избранное", "Музыка", "Настройки").forEach { label ->
-                    NavigationBarItem(selected = tab == label, onClick = { tab = label },
-                        icon = { Icon(when(label) { "Радио" -> Icons.Default.Radio; "Избранное" -> Icons.Default.Favorite; "Музыка" -> Icons.Default.LibraryMusic; else -> Icons.Default.Tune }, null) },
-                        label = { Text(label) })
+    fun refreshCatalog() {
+        status = tr(language, "refreshing")
+        val genreTag = selectedGenre
+        val searchText = search
+        val countryCode = selectedCountry?.code
+        val locale = language
+        executor.execute {
+            try {
+                val result = repo.loadStations(
+                    genre = genreTag.ifBlank { null },
+                    search = searchText,
+                    countryCode = countryCode
+                )
+                RadioStationStore.mergeKnownStations(context, result)
+                scope.launch {
+                    stations = result
+                    health = RadioStationStore.readHealth(context)
+                    status = tr(locale, "found_stations", "count" to result.size.toString())
+                }
+            } catch (error: Exception) {
+                scope.launch {
+                    status = tr(locale, "catalog_error", "error" to (error.message ?: ""))
                 }
             }
-        }) { pad ->
-            Column(Modifier.fillMaxSize().padding(pad).padding(horizontal = 16.dp)) {
-                Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Column { Text("FreeRadio-Slim", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold); Text("Музыка без лишнего", color = Muted, style = MaterialTheme.typography.labelMedium) }
-                    IconButton(onClick = { refresh() }) { Icon(Icons.Default.Refresh, "Обновить") }
+        }
+    }
+
+    LaunchedEffect(language) {
+        val locale = language
+        executor.execute {
+            try {
+                val loaded = repo.loadCountries(locale)
+                scope.launch { countries = loaded }
+            } catch (error: Exception) {
+                scope.launch {
+                    status = tr(locale, "countries_error", "error" to (error.message ?: ""))
                 }
-                when (tab) {
-                    "Радио" -> {
-                        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), placeholder = { Text("Поиск станции") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
-                        Spacer(Modifier.height(8.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = !showMine, onClick = { showMine = false }, label = { Text("Каталог") })
-                            FilterChip(selected = showMine, onClick = { showMine = true }, label = { Text("Мои станции") })
-                            Spacer(Modifier.weight(1f))
-                            FilledTonalIconButton(onClick = { importPlaylist.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "audio/mpegurl", "text/plain", "*/*")) }) { Icon(Icons.Default.FileOpen, "Импортировать M3U/PLS") }
-                            FilledTonalIconButton(onClick = { showAddDialog = true }) { Icon(Icons.Default.Add, "Добавить радио") }
-                        }
-                        if (!showMine) androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(genres) { genre -> FilterChip(selected = selectedGenre == genre, onClick = { selectedGenre = genre }, label = { Text(genre) }) }
-                        }
-                        Text(status, color = Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(vertical = 8.dp))
-                        val visibleStations = if (showMine) customStations.filter {
-                            search.isBlank() || it.name.contains(search, true) || it.url.contains(search, true)
-                        } else stations
-                        StationList(visibleStations, current, favorites, { station ->
-                            current = station
-                            controller?.let { c ->
-                                c.setMediaItem(androidx.media3.common.MediaItem.Builder().setUri(station.url).setMediaId(station.id)
-                                    .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(station.name).setArtist(station.country.ifBlank { station.genre }).build()).build())
-                                c.prepare(); c.play()
-                            }
-                        }, { station ->
-                            favorites = if (station.id in favorites) favorites - station.id else favorites + station.id
-                            prefs.edit().putStringSet("favorites", favorites).apply()
-                        })
-                        if (showMine && customStations.isEmpty()) Text("Добавьте свою радиостанцию по прямой ссылке на аудиопоток.", color = Muted)
+            }
+        }
+    }
+
+    LaunchedEffect(selectedGenre, search, selectedCountry?.code) {
+        refreshCatalog()
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000)
+            health = RadioStationStore.readHealth(context)
+            customStations = RadioStationStore.readCustomStations(context)
+            favorites = RadioStationStore.readFavorites(context)
+        }
+    }
+
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            background = AppBackground,
+            surface = AppPanel,
+            primary = AppAccent,
+            secondary = Color(0xFF77B9C9),
+            onBackground = Color(0xFFE9EAF0),
+            onSurface = Color(0xFFE9EAF0)
+        )
+    ) {
+        Scaffold(
+            containerColor = AppBackground,
+            bottomBar = {
+                NavigationBar(containerColor = AppPanel) {
+                    val navItems = listOf(
+                        "radio" to Icons.Default.Radio,
+                        "favorites" to Icons.Default.Favorite,
+                        "music" to Icons.Default.LibraryMusic,
+                        "settings" to Icons.Default.Tune
+                    )
+                    navItems.forEach { (key, icon) ->
+                        NavigationBarItem(
+                            selected = tab == key,
+                            onClick = { tab = key },
+                            icon = { Icon(icon, null) },
+                            label = { Text(tr(language, key)) }
+                        )
                     }
-                    "Избранное" -> StationList((stations + customStations).distinctBy { it.id }.filter { it.id in favorites }, current, favorites, { s -> current=s; controller?.setMediaItem(androidx.media3.common.MediaItem.Builder().setUri(s.url).setMediaId(s.id).setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(s.name).setArtist(s.country.ifBlank { s.genre }).build()).build()); controller?.prepare(); controller?.play() }, { station ->
-                        favorites = if (station.id in favorites) favorites - station.id else favorites + station.id
-                        prefs.edit().putStringSet("favorites", favorites).apply()
-                    })
-                    "Музыка" -> LocalMusicScreen(context, controller)
-                    else -> SettingsScreen(context)
                 }
+            }
+        ) { padding ->
+            Column(
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            "FreeRadio-Slim",
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(tr(language, "subtitle"), color = AppMuted, style = MaterialTheme.typography.labelMedium)
+                    }
+                    IconButton(onClick = { refreshCatalog() }) {
+                        Icon(Icons.Default.Refresh, "Refresh")
+                    }
+                }
+
+                when (tab) {
+                    "radio" -> {
+                        OutlinedTextField(
+                            value = search,
+                            onValueChange = { search = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text(tr(language, "search")) },
+                            leadingIcon = { Icon(Icons.Default.Search, null) },
+                            singleLine = true
+                        )
+                        Spacer(Modifier.height(8.dp))
+
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = !showMine,
+                                onClick = { showMine = false },
+                                label = { Text(tr(language, "catalog")) }
+                            )
+                            FilterChip(
+                                selected = showMine,
+                                onClick = { showMine = true },
+                                label = { Text(tr(language, "my_stations")) }
+                            )
+                            Spacer(Modifier.weight(1f))
+                            FilledTonalIconButton(
+                                onClick = {
+                                    importPlaylist.launch(
+                                        arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "audio/mpegurl", "text/plain", "*/*")
+                                    )
+                                }
+                            ) { Icon(Icons.Default.FileOpen, tr(language, "import_playlist")) }
+                            FilledTonalIconButton(onClick = { showAddDialog = true }) {
+                                Icon(Icons.Default.Add, tr(language, "add_station"))
+                            }
+                        }
+
+                        if (!showMine) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(onClick = { countryDialogOpen = true }) {
+                                    Icon(Icons.Default.Public, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(selectedCountry?.name ?: tr(language, "all_countries"))
+                                    Icon(Icons.Default.ArrowDropDown, null)
+                                }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(genres, key = { it.tag }) { genre ->
+                                    FilterChip(
+                                        selected = selectedGenre == genre.tag,
+                                        onClick = { selectedGenre = genre.tag },
+                                        label = { Text(genre.label) }
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            status,
+                            color = AppMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+
+                        val visibleStations = if (showMine) {
+                            customStations.filter {
+                                search.isBlank() || it.name.contains(search, true) || it.url.contains(search, true)
+                            }
+                        } else {
+                            stations
+                        }
+
+                        StationList(
+                            stations = visibleStations,
+                            current = current,
+                            favorites = favorites,
+                            health = health,
+                            language = language,
+                            onPlay = { station ->
+                                current = station
+                                controller?.let { mediaController ->
+                                    mediaController.setMediaItem(mediaItem(station))
+                                    mediaController.prepare()
+                                    mediaController.play()
+                                }
+                            },
+                            onFavorite = { station ->
+                                favorites = if (station.id in favorites) favorites - station.id else favorites + station.id
+                                RadioStationStore.saveFavorites(context, favorites)
+                            }
+                        )
+
+                        if (showMine && customStations.isEmpty()) {
+                            Text(tr(language, "add_station_hint_empty"), color = AppMuted)
+                        }
+                    }
+
+                    "favorites" -> {
+                        val favoriteStations = (stations + customStations)
+                            .distinctBy { it.id }
+                            .filter { it.id in favorites }
+                        StationList(
+                            stations = favoriteStations,
+                            current = current,
+                            favorites = favorites,
+                            health = health,
+                            language = language,
+                            onPlay = { station ->
+                                current = station
+                                controller?.setMediaItem(mediaItem(station))
+                                controller?.prepare()
+                                controller?.play()
+                            },
+                            onFavorite = { station ->
+                                favorites = if (station.id in favorites) favorites - station.id else favorites + station.id
+                                RadioStationStore.saveFavorites(context, favorites)
+                            }
+                        )
+                    }
+
+                    "music" -> LocalMusicScreen(context, controller, language)
+                    else -> SettingsScreen(context, language) { newLanguage ->
+                        language = newLanguage
+                        prefs.edit().putString("language", newLanguage).apply()
+                    }
+                }
+
                 if (showAddDialog) {
                     AddStationDialog(
+                        language = language,
                         onDismiss = { showAddDialog = false },
                         onAdd = { name, url, genre ->
                             val station = Station(
-                                id = "custom:" + url.hashCode().toString(),
+                                id = "custom:" + url.hashCode(),
                                 name = name,
                                 url = url,
-                                genre = genre.ifBlank { "Моя станция" }
+                                genre = genre.ifBlank { tr(language, "my_stations") },
+                                isCustom = true
                             )
                             customStations = (customStations.filterNot { it.url == url } + station)
-                            saveCustomStations(prefs, customStations)
+                            RadioStationStore.saveCustomStations(context, customStations)
                             showMine = true
                             showAddDialog = false
                         }
                     )
                 }
+
+                if (countryDialogOpen) {
+                    CountrySelectDialog(
+                        language = language,
+                        countries = countries,
+                        selectedCountry = selectedCountry,
+                        search = countrySearch,
+                        onSearchChange = { countrySearch = it },
+                        onSelect = {
+                            selectedCountry = it
+                            countryDialogOpen = false
+                            countrySearch = ""
+                        },
+                        onDismiss = {
+                            countryDialogOpen = false
+                            countrySearch = ""
+                        }
+                    )
+                }
+
                 current?.let { station ->
                     Spacer(Modifier.height(8.dp))
-                    Surface(color = Panel, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        color = AppPanel,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.GraphicEq, null, tint = Accent, modifier = Modifier.size(34.dp))
+                            Icon(Icons.Default.GraphicEq, null, tint = AppAccent, modifier = Modifier.size(34.dp))
                             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                                 Text(station.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                Text(station.country.ifBlank { station.genre }, color = Muted, style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    station.country.ifBlank { station.genre },
+                                    color = AppMuted,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
                             }
-                            IconButton(onClick = { if (controller?.isPlaying == true) controller?.pause() else controller?.play() }) {
-                                Icon(if (controller?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow, "Воспроизведение")
+                            IconButton(
+                                onClick = {
+                                    if (controller?.isPlaying == true) controller?.pause() else controller?.play()
+                                }
+                            ) {
+                                Icon(
+                                    if (controller?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    tr(language, "playback")
+                                )
                             }
                         }
                     }
@@ -212,7 +453,367 @@ private fun FreeRadioApp(context: Context) {
     }
 }
 
+private fun mediaItem(station: Station): MediaItem =
+    MediaItem.Builder()
+        .setUri(station.url)
+        .setMediaId(station.id)
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(station.name)
+                .setArtist(station.country.ifBlank { station.genre })
+                .build()
+        )
+        .build()
 
+@Composable
+private fun StationList(
+    stations: List<Station>,
+    current: Station?,
+    favorites: Set<String>,
+    health: Map<String, StationHealth>,
+    language: String,
+    onPlay: (Station) -> Unit,
+    onFavorite: (Station) -> Unit
+) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        items(stations, key = { it.id }) { station ->
+            val isOffline = health[station.id]?.working == false
+            val failedSince = health[station.id]?.failedSince ?: 0L
+            val failedDays = if (failedSince > 0L) {
+                ((System.currentTimeMillis() - failedSince) / DAY_MS).toInt().coerceAtLeast(0)
+            } else {
+                0
+            }
+            val baseColor = if (isOffline) OfflineGray else AppPanel
+            Surface(
+                color = if (current?.id == station.id && !isOffline) Color(0xFF29283B) else baseColor,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().clickable { onPlay(station) }
+            ) {
+                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.Radio,
+                        null,
+                        tint = if (isOffline) Color(0xFF8B9098) else AppAccent
+                    )
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                        Text(
+                            station.name,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            color = if (isOffline) Color(0xFFB0B4BB) else Color(0xFFE9EAF0)
+                        )
+                        Text(
+                            listOf(
+                                station.country,
+                                station.genre,
+                                if (station.bitrate > 0) "${station.bitrate} kbps" else ""
+                            ).filter { it.isNotBlank() }.joinToString(" • "),
+                            color = if (isOffline) Color(0xFF999FA8) else AppMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                        if (isOffline) {
+                            Text(
+                                "${tr(language, "not_working")} · ${tr(language, "checking_days", "days" to failedDays.toString())}",
+                                color = Color(0xFFB9BEC6),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                    IconButton(onClick = { onFavorite(station) }) {
+                        Icon(
+                            if (station.id in favorites) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            tr(language, "favorite"),
+                            tint = if (station.id in favorites) AppAccent else AppMuted
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddStationDialog(
+    language: String,
+    onDismiss: () -> Unit,
+    onAdd: (String, String, String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var genre by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr(language, "add_station_title")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(tr(language, "direct_url_hint"), color = AppMuted)
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(tr(language, "station_name")) },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text(tr(language, "stream_url")) },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = genre,
+                    onValueChange = { genre = it },
+                    label = { Text(tr(language, "genre_label")) },
+                    singleLine = true
+                )
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val normalized = url.trim()
+                if (name.isBlank()) error = tr(language, "enter_name")
+                else if (!(normalized.startsWith("https://") || normalized.startsWith("http://"))) {
+                    error = tr(language, "valid_url")
+                } else {
+                    onAdd(name.trim(), normalized, genre.trim())
+                }
+            }) { Text(tr(language, "add")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr(language, "cancel")) } }
+    )
+}
+
+@Composable
+private fun CountrySelectDialog(
+    language: String,
+    countries: List<RadioCountry>,
+    selectedCountry: RadioCountry?,
+    search: String,
+    onSearchChange: (String) -> Unit,
+    onSelect: (RadioCountry?) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val filtered = remember(countries, search) {
+        countries.filter { it.name.contains(search, ignoreCase = true) || it.code.contains(search, ignoreCase = true) }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr(language, "choose_country")) },
+        text = {
+            Column(Modifier.heightIn(max = 480.dp)) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = onSearchChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text(tr(language, "search_country")) },
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Default.Search, null) }
+                )
+                LazyColumn(Modifier.weight(1f)) {
+                    item {
+                        ListItem(
+                            headlineContent = { Text(tr(language, "all_countries")) },
+                            leadingContent = {
+                                Icon(
+                                    if (selectedCountry == null) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
+                                    null
+                                )
+                            },
+                            modifier = Modifier.clickable { onSelect(null) }
+                        )
+                    }
+                    items(filtered, key = { it.code }) { country ->
+                        ListItem(
+                            headlineContent = { Text(country.name) },
+                            supportingContent = { Text("${country.code} · ${country.stationCount}") },
+                            leadingContent = {
+                                Icon(
+                                    if (selectedCountry?.code == country.code) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
+                                    null
+                                )
+                            },
+                            modifier = Modifier.clickable { onSelect(country) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(tr(language, "cancel")) } }
+    )
+}
+
+@Composable
+private fun LocalMusicScreen(
+    context: Context,
+    controller: MediaController?,
+    language: String
+) {
+    var tracks by remember { mutableStateOf<List<TrackFile>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        tracks = withContext(Dispatchers.IO) {
+            val list = mutableListOf<TrackFile>()
+            val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            val projection = arrayOf(
+                MediaStore.Audio.Media._ID,
+                MediaStore.Audio.Media.TITLE,
+                MediaStore.Audio.Media.ARTIST,
+                MediaStore.Audio.Media.ALBUM
+            )
+            context.contentResolver.query(
+                collection,
+                projection,
+                "${MediaStore.Audio.Media.IS_MUSIC}=1",
+                null,
+                "${MediaStore.Audio.Media.TITLE} ASC"
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(0)
+                    val uri = android.content.ContentUris.withAppendedId(collection, id).toString()
+                    list += TrackFile(
+                        uri = uri,
+                        title = cursor.getString(1) ?: "Untitled",
+                        artist = cursor.getString(2) ?: "Unknown artist",
+                        album = cursor.getString(3) ?: ""
+                    )
+                }
+            }
+            list
+        }
+    }
+
+    Text(tr(language, "local_music_title"), style = MaterialTheme.typography.titleLarge)
+    if (tracks.isEmpty()) {
+        Text(tr(language, "local_music_empty"), color = AppMuted)
+    } else {
+        LazyColumn {
+            items(tracks, key = { it.uri }) { track ->
+                ListItem(
+                    headlineContent = { Text(track.title) },
+                    supportingContent = { Text(track.artist) },
+                    leadingContent = { Icon(Icons.Default.MusicNote, null) },
+                    modifier = Modifier.clickable {
+                        controller?.setMediaItem(MediaItem.fromUri(track.uri))
+                        controller?.prepare()
+                        controller?.play()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    context: Context,
+    language: String,
+    onLanguageChanged: (String) -> Unit
+) {
+    var buffer by remember { mutableFloatStateOf(5f) }
+    var bass by remember { mutableFloatStateOf(0f) }
+    var updateMessage by remember { mutableStateOf(tr(language, "updates")) }
+    var updateInfo by remember { mutableStateOf<AppUpdate?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var progress by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text(tr(language, "language"), style = MaterialTheme.typography.titleLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = language == "ru",
+                onClick = { onLanguageChanged("ru") },
+                label = { Text(tr(language, "russian")) }
+            )
+            FilterChip(
+                selected = language == "en",
+                onClick = { onLanguageChanged("en") },
+                label = { Text(tr(language, "english")) }
+            )
+        }
+
+        Divider(color = Color(0xFF30343D))
+        Text(tr(language, "settings_sound"), style = MaterialTheme.typography.titleLarge)
+        Text(tr(language, "target_buffer", "seconds" to buffer.toInt().toString()))
+        Slider(value = buffer, onValueChange = { buffer = it }, valueRange = 5f..60f, steps = 1)
+        Text(tr(language, "bass_boost"))
+        Slider(value = bass, onValueChange = { bass = it }, valueRange = 0f..100f)
+        Text(tr(language, "eq_note"), color = AppMuted)
+        Text(tr(language, "buffer_note"), color = AppMuted)
+
+        Divider(color = Color(0xFF30343D), modifier = Modifier.padding(vertical = 6.dp))
+        Text(tr(language, "updates"), style = MaterialTheme.typography.titleLarge)
+        Button(
+            enabled = !busy,
+            onClick = {
+                busy = true
+                updateMessage = tr(language, "checking_updates")
+                scope.launch {
+                    try {
+                        val result = withContext(Dispatchers.IO) { AppUpdater(context).check() }
+                        updateInfo = result
+                        updateMessage = if (result == null) {
+                            tr(language, "latest_version")
+                        } else {
+                            tr(language, "available_version", "version" to result.versionName)
+                        }
+                    } catch (error: Exception) {
+                        updateMessage = tr(language, "check_error", "error" to (error.message ?: ""))
+                    } finally {
+                        busy = false
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.SystemUpdate, null)
+            Spacer(Modifier.width(8.dp))
+            Text(tr(language, "check_updates"))
+        }
+
+        updateInfo?.let { update ->
+            Text(update.notes, color = AppMuted)
+            Button(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    progress = 0
+                    updateMessage = tr(language, "downloading")
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                AppUpdater(context).downloadAndInstall(update) { value ->
+                                    scope.launch { progress = value }
+                                }
+                            }
+                            updateMessage = tr(language, "downloaded")
+                        } catch (error: Exception) {
+                            updateMessage = error.message ?: tr(language, "download_error")
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Download, null)
+                Spacer(Modifier.width(8.dp))
+                Text(tr(language, "download_install"))
+            }
+            if (busy) {
+                LinearProgressIndicator(
+                    progress = { progress / 100f },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        Text(updateMessage, color = AppMuted, style = MaterialTheme.typography.bodySmall)
+        Text(tr(language, "update_notes"), color = AppMuted, style = MaterialTheme.typography.bodySmall)
+    }
+}
 
 private fun parsePlaylist(content: String): List<Station> {
     val lines = content.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
@@ -220,178 +821,37 @@ private fun parsePlaylist(content: String): List<Station> {
     var pendingName: String? = null
     lines.forEach { line ->
         when {
-            line.startsWith("#EXTINF", true) -> pendingName = line.substringAfterLast(',').trim().ifBlank { "Моя станция" }
+            line.startsWith("#EXTINF", true) -> {
+                pendingName = line.substringAfterLast(',').trim().ifBlank { "My station" }
+            }
             line.startsWith("File", true) && line.contains("=") -> {
                 val url = line.substringAfter("=").trim()
                 if (url.startsWith("http://") || url.startsWith("https://")) {
-                    val titleLine = lines.firstOrNull { it.startsWith("Title", true) && it.substringBefore("=").substringAfter("Title").trim() == line.substringBefore("=").substringAfter("File").trim() }
-                    val title = titleLine?.substringAfter("=")?.trim().orEmpty().ifBlank { pendingName ?: url }
-                    result.add(Station("custom:" + url.hashCode(), title, url, "Импортированный плейлист"))
+                    val titleIndex = line.substringBefore("=").substringAfter("File").trim()
+                    val title = lines.firstOrNull {
+                        it.startsWith("Title$titleIndex=", true)
+                    }?.substringAfter("=")?.trim().orEmpty().ifBlank { pendingName ?: url }
+                    result += Station(
+                        id = "custom:" + url.hashCode(),
+                        name = title,
+                        url = url,
+                        genre = "Imported playlist",
+                        isCustom = true
+                    )
                     pendingName = null
                 }
             }
-            (line.startsWith("http://") || line.startsWith("https://")) -> {
-                result.add(Station("custom:" + line.hashCode(), pendingName ?: line, line, "Импортированный плейлист"))
+            line.startsWith("http://") || line.startsWith("https://") -> {
+                result += Station(
+                    id = "custom:" + line.hashCode(),
+                    name = pendingName ?: line,
+                    url = line,
+                    genre = "Imported playlist",
+                    isCustom = true
+                )
                 pendingName = null
             }
         }
     }
     return result.distinctBy { it.url }
-}
-
-private fun loadCustomStations(prefs: android.content.SharedPreferences): List<Station> {
-    return try {
-        val array = JSONArray(prefs.getString("custom_stations", "[]"))
-        (0 until array.length()).mapNotNull { i ->
-            val o = array.optJSONObject(i) ?: return@mapNotNull null
-            Station(o.getString("id"), o.getString("name"), o.getString("url"),
-                o.optString("genre", "Моя станция"), o.optString("country", ""))
-        }
-    } catch (_: Exception) { emptyList() }
-}
-
-private fun saveCustomStations(prefs: android.content.SharedPreferences, stations: List<Station>) {
-    val array = JSONArray()
-    stations.forEach { station ->
-    array.put(JSONObject().put("id", station.id).put("name", station.name)
-            .put("url", station.url).put("genre", station.genre).put("country", station.country))
-    }
-    prefs.edit().putString("custom_stations", array.toString()).apply()
-}
-
-@Composable
-private fun AddStationDialog(onDismiss: () -> Unit, onAdd: (String, String, String) -> Unit) {
-    var name by remember { mutableStateOf("") }
-    var url by remember { mutableStateOf("") }
-    var genre by remember { mutableStateOf("Моя станция") }
-    var error by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Добавить радиостанцию") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Вставьте прямую ссылку на аудиопоток (HTTP или HTTPS). Ссылки на веб-страницы радиостанций не подойдут.", color = Muted)
-                OutlinedTextField(name, { name = it }, label = { Text("Название") }, singleLine = true)
-                OutlinedTextField(url, { url = it }, label = { Text("Ссылка на поток") }, singleLine = true)
-                OutlinedTextField(genre, { genre = it }, label = { Text("Жанр / метка") }, singleLine = true)
-                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val normalized = url.trim()
-                if (name.isBlank()) error = "Введите название станции"
-                else if (!(normalized.startsWith("https://") || normalized.startsWith("http://"))) error = "Нужна прямая ссылка http:// или https://"
-                else onAdd(name.trim(), normalized, genre.trim())
-            }) { Text("Добавить") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
-    )
-}
-
-@Composable
-private fun StationList(items: List<Station>, current: Station?, favorites: Set<String>, play: (Station)->Unit, favorite: (Station)->Unit) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        items(items, key = { it.id }) { s ->
-            Surface(color = if (current?.id == s.id) Color(0xFF29283B) else Panel, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().clickable { play(s) }) {
-                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Radio, null, tint = Accent)
-                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                        Text(s.name, fontWeight = FontWeight.Medium, maxLines = 1)
-                        Text(listOf(s.country, s.genre, if (s.bitrate > 0) "${s.bitrate} kbps" else "").filter { it.isNotBlank() }.joinToString(" • "), color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                    }
-                    IconButton(onClick = { favorite(s) }) { Icon(if (s.id in favorites) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "В избранное", tint = if (s.id in favorites) Accent else Muted) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LocalMusicScreen(context: Context, controller: MediaController?) {
-    var tracks by remember { mutableStateOf<List<TrackFile>>(emptyList()) }
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            val list = mutableListOf<TrackFile>()
-            val collection = android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            val projection = arrayOf(android.provider.MediaStore.Audio.Media._ID, android.provider.MediaStore.Audio.Media.TITLE, android.provider.MediaStore.Audio.Media.ARTIST, android.provider.MediaStore.Audio.Media.ALBUM)
-            context.contentResolver.query(collection, projection, "${android.provider.MediaStore.Audio.Media.IS_MUSIC}=1", null, "${android.provider.MediaStore.Audio.Media.TITLE} ASC")?.use { c ->
-                while (c.moveToNext()) {
-                    val id = c.getLong(0); val uri = android.content.ContentUris.withAppendedId(collection, id).toString()
-                    list.add(TrackFile(uri, c.getString(1) ?: "Без названия", c.getString(2) ?: "Неизвестный исполнитель", c.getString(3) ?: ""))
-                }
-            }
-            tracks = list
-        }
-    }
-    Text("Музыка на устройстве", style = MaterialTheme.typography.titleLarge)
-    if (tracks.isEmpty()) Text("Музыкальные файлы появятся здесь после предоставления доступа.", color = Muted)
-    LazyColumn { items(tracks) { track ->
-        ListItem(headlineContent = { Text(track.title) }, supportingContent = { Text(track.artist) }, leadingContent = { Icon(Icons.Default.MusicNote, null) },
-            modifier = Modifier.clickable {
-                controller?.setMediaItem(androidx.media3.common.MediaItem.fromUri(track.uri)); controller?.prepare(); controller?.play()
-            })
-    } }
-}
-
-@Composable
-private fun SettingsScreen(context: Context) {
-    var buffer by remember { mutableFloatStateOf(5f) }
-    var bass by remember { mutableFloatStateOf(0f) }
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("Настройки звука", style = MaterialTheme.typography.titleLarge)
-        Text("Целевой буфер: ${buffer.toInt()} секунд")
-        Slider(value = buffer, onValueChange = { buffer = it }, valueRange = 5f..60f, steps = 1)
-        Text("Усиление низких частот")
-        Slider(value = bass, onValueChange = { bass = it }, valueRange = 0f..100f)
-        Text("Эквалайзер и Bass Boost будут подключены к системному AudioEffect при доступности на устройстве.", color = Muted)
-        Text("Буферизация: 5 → 20 → 60 секунд при проблемах сети.", color = Muted)
-        Divider(color = Color(0xFF30343D), modifier = Modifier.padding(vertical = 6.dp))
-        Text("Обновление приложения", style = MaterialTheme.typography.titleLarge)
-        var updateMessage by remember { mutableStateOf("Проверяйте наличие новых версий вручную.") }
-        var updateInfo by remember { mutableStateOf<AppUpdate?>(null) }
-        var busy by remember { mutableStateOf(false) }
-        var progress by remember { mutableIntStateOf(0) }
-        val scope = rememberCoroutineScope()
-        Button(
-            enabled = !busy,
-            onClick = {
-                busy = true
-                updateMessage = "Проверяем обновления…"
-                scope.launch {
-                    try {
-                        val found = withContext(Dispatchers.IO) { AppUpdater(context).check() }
-                        updateInfo = found
-                        updateMessage = if (found == null) "У вас установлена последняя версия." else "Доступна версия ${found.versionName}"
-                    } catch (e: Exception) {
-                        updateMessage = "Ошибка проверки: ${e.message}"
-                    } finally { busy = false }
-                }
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) { Icon(Icons.Default.SystemUpdate, null); Spacer(Modifier.width(8.dp)); Text("Проверить обновления") }
-        updateInfo?.let { update ->
-            Text(update.notes, color = Muted)
-            Button(enabled = !busy, onClick = {
-                busy = true; progress = 0; updateMessage = "Скачивание обновления…"
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            AppUpdater(context).downloadAndInstall(update) { value ->
-                                scope.launch { progress = value }
-                            }
-                        }
-                        updateMessage = "APK скачан. Следуйте системным инструкциям установки."
-                    } catch (e: Exception) {
-                        updateMessage = e.message ?: "Не удалось установить обновление"
-                    } finally { busy = false }
-                }
-            }, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Скачать и установить")
-            }
-            if (busy) LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
-        }
-        Text(updateMessage, color = Muted, style = MaterialTheme.typography.bodySmall)
-        Text("Для работы обновлений нужно разместить update.json и APK на HTTPS-сервере и заменить UPDATE_MANIFEST_URL в AppUpdater.kt. Обновление должно быть подписано тем же ключом, что и установленная версия.", color = Muted, style = MaterialTheme.typography.bodySmall)
-    }
 }
