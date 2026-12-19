@@ -95,9 +95,9 @@ private fun FreeRadioApp(context: Context) {
                         customStations = (customStations + imported).distinctBy { it.url }
                         saveCustomStations(prefs, customStations)
                         showMine = true
-                        status = "Импортировано станций: \${imported.size}"
+                        status = "Импортировано станций: ${imported.size}"
                     }
-                } catch (e: Exception) { status = "Ошибка импорта: \${e.message}" }
+                } catch (e: Exception) { status = "Ошибка импорта: ${e.message}" }
             }
         }
     }
@@ -114,7 +114,7 @@ ponentName(context, RadioPlaybackService::class.java))
         executor.execute {
             try {
                 val result = repo.loadStations(if (selectedGenre == "Все") null else selectedGenre, search)
-                scope.launch { stations = result; status = "Найдено станций: \${result.size}" }
+                scope.launch { stations = result; status = "Найдено станций: ${result.size}" }
             } catch (e: Exception) { scope.launch { status = e.message ?: "Ошибка загрузки" } }
         }
     }
@@ -174,7 +174,7 @@ ponentName(context, RadioPlaybackService::class.java))
                         prefs.edit().putStringSet("favorites", favorites).apply()
                     })
                     "Музыка" -> LocalMusicScreen(context, controller)
-                    else -> SettingsScreen(context)
+                    else -> SettingsScreen()
                 }
                 if (showAddDialog) {
                     AddStationDialog(
@@ -299,7 +299,7 @@ private fun StationList(items: List<Station>, current: Station?, favorites: Set<
                     Icon(Icons.Default.Radio, null, tint = Accent)
                     Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                         Text(s.name, fontWeight = FontWeight.Medium, maxLines = 1)
-                        Text(listOf(s.country, s.genre, if (s.bitrate > 0) "\${s.bitrate} kbps" else "").filter { it.isNotBlank() }.joinToString(" • "), color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        Text(listOf(s.country, s.genre, if (s.bitrate > 0) "${s.bitrate} kbps" else "").filter { it.isNotBlank() }.joinToString(" • "), color = Muted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                     }
                     IconButton(onClick = { favorite(s) }) { Icon(if (s.id in favorites) Icons.Default.Favorite else Icons.Default.FavoriteBorder, "В избранное", tint = if (s.id in favorites) Accent else Muted) }
                 }
@@ -316,7 +316,7 @@ private fun LocalMusicScreen(context: Context, controller: MediaController?) {
             val list = mutableListOf<TrackFile>()
             val collection = android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
             val projection = arrayOf(android.provider.MediaStore.Audio.Media._ID, android.provider.MediaStore.Audio.Media.TITLE, android.provider.MediaStore.Audio.Media.ARTIST, android.provider.MediaStore.Audio.Media.ALBUM)
-            context.contentResolver.query(collection, projection, "\${android.provider.MediaStore.Audio.Media.IS_MUSIC}=1", null, "\${android.provider.MediaStore.Audio.Media.TITLE} ASC")?.use { c ->
+            context.contentResolver.query(collection, projection, "${android.provider.MediaStore.Audio.Media.IS_MUSIC}=1", null, "${android.provider.MediaStore.Audio.Media.TITLE} ASC")?.use { c ->
                 while (c.moveToNext()) {
                     val id = c.getLong(0); val uri = android.content.ContentUris.withAppendedId(collection, id).toString()
                     list.add(TrackFile(uri, c.getString(1) ?: "Без названия", c.getString(2) ?: "Неизвестный исполнитель", c.getString(3) ?: ""))
@@ -341,7 +341,7 @@ private fun SettingsScreen() {
     var bass by remember { mutableFloatStateOf(0f) }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text("Настройки звука", style = MaterialTheme.typography.titleLarge)
-        Text("Целевой буфер: \${buffer.toInt()} секунд")
+        Text("Целевой буфер: ${buffer.toInt()} секунд")
         Slider(value = buffer, onValueChange = { buffer = it }, valueRange = 5f..60f, steps = 1)
         Text("Усиление низких частот")
         Slider(value = bass, onValueChange = { bass = it }, valueRange = 0f..100f)
@@ -363,9 +363,9 @@ private fun SettingsScreen() {
                     try {
                         val found = withContext(Dispatchers.IO) { AppUpdater(context).check() }
                         updateInfo = found
-                        updateMessage = if (found == null) "У вас установлена последняя версия." else "Доступна версия \${found.versionName}"
+                        updateMessage = if (found == null) "У вас установлена последняя версия." else "Доступна версия ${found.versionName}"
                     } catch (e: Exception) {
-                        updateMessage = "Ошибка проверки: \${e.message}"
+                        updateMessage = "Ошибка проверки: ${e.message}"
                     } finally { busy = false }
                 }
             },
