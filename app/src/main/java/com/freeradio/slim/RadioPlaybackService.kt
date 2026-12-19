@@ -56,7 +56,7 @@ class RadioPlaybackService : MediaSessionService() {
                 }
 
                 override fun onMetadata(metadata: Metadata) {
-                    val info = (0 until metadata.length)
+                    val info = (0 until metadata.length())
                         .mapNotNull { metadata[it] as? IcyInfo }
                         .lastOrNull() ?: return
                     val rawTitle = info.title?.trim().orEmpty()
@@ -74,7 +74,7 @@ class RadioPlaybackService : MediaSessionService() {
 
         lastIcyTitle = rawTitle
         val parts = rawTitle.split(Regex("\\s[-–—]\\s"), limit = 2)
-        val stationName = currentItem.mediaMetadata.album?.toString()
+        val stationName = currentItem.mediaMetadata.albumTitle?.toString()
             ?: currentItem.mediaMetadata.title?.toString()
             ?: "Internet radio"
         val updatedMetadata = currentItem.mediaMetadata.buildUpon()
@@ -83,7 +83,7 @@ class RadioPlaybackService : MediaSessionService() {
                 if (parts.size == 2) parts[0].trim()
                 else currentItem.mediaMetadata.artist?.toString() ?: stationName
             )
-            .setAlbum(stationName)
+            .setAlbumTitle(stationName)
             .build()
 
         // Same stream URL, metadata only: ExoPlayer can keep the active MediaSource
