@@ -109,6 +109,7 @@ private fun FreeRadioApp(context: Context) {
     var canLoadMore by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var catalogTotalCount by remember { mutableIntStateOf(0) }
+    var lastCatalogSyncAt by remember { mutableLongStateOf(prefs.getLong("catalog_last_sync_at", 0L)) }
 
     val importPlaylist = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -332,7 +333,11 @@ private fun FreeRadioApp(context: Context) {
                     search
                 )
             }
-            if (latestCount != catalogTotalCount) refreshCatalog()
+            val latestSyncAt = prefs.getLong("catalog_last_sync_at", 0L)
+            if (latestCount != catalogTotalCount || latestSyncAt != lastCatalogSyncAt) {
+                lastCatalogSyncAt = latestSyncAt
+                refreshCatalog()
+            }
         }
     }
 
