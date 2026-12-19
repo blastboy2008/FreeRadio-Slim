@@ -283,6 +283,7 @@ private fun FreeRadioApp(context: Context) {
         val playlist = (stationList + station).distinctBy { it.url.trim().lowercase() }
         val startIndex = playlist.indexOfFirst { it.url.trim().equals(station.url.trim(), true) }.coerceAtLeast(0)
         controller?.let { mediaController ->
+            mediaController.repeatMode = Player.REPEAT_MODE_ALL
             mediaController.setMediaItems(playlist.map { mediaItem(it) }, startIndex, 0L)
             mediaController.prepare()
             mediaController.play()
@@ -320,11 +321,18 @@ private fun FreeRadioApp(context: Context) {
             kotlinx.coroutines.delay(60_000)
             health = RadioStationStore.readHealth(context)
             customStations = RadioStationStore.readCustomStations(context)
+            favorites = RadioStationStore.readFavorites(context)
             knownStations = RadioStationStore.readStationsByIds(context, favorites)
             val removedIds = RadioStationStore.readRemovedStationIds(context)
             stations = stations.filterNot { it.id in removedIds }
-            favorites = RadioStationStore.readFavorites(context)
-            if (stations.isEmpty() || canLoadMore.not()) refreshCatalog()
+            val latestCount = withContext(Dispatchers.IO) {
+                RadioCatalogDatabase.get(context).countStations(
+                    selectedCountryCode.takeIf { it.isNotBlank() },
+                    selectedGenre.takeIf { it.isNotBlank() },
+                    search
+                )
+            }
+            if (latestCount != catalogTotalCount) refreshCatalog()
         }
     }
 
@@ -521,7 +529,7 @@ private fun FreeRadioApp(context: Context) {
                             )
                             customStations = (customStations.filterNot { it.url == url } + station)
                             RadioStationStore.saveCustomStations(context, customStations)
-                            knownStations = RadioStationStore.readKnownStations(context)
+                            knownStations = RadioStationStore.readStationsByIds(context, favorites)
                             showMine = true
                             prefs.edit().putBoolean("show_my_stations", true).apply()
                             showAddDialog = false
@@ -616,7 +624,7 @@ private fun StationList(
     loadMoreLabel: String = ""
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        items(stations, key = { it.id }) { station ->
+        items(stations, key = { it.url }) { station ->
             val isOffline = health[station.id]?.working == false
             val failedSince = health[station.id]?.failedSince ?: 0L
             val failedDays = if (failedSince > 0L) {
