@@ -112,9 +112,11 @@ object RadioStationStore {
         safe.forEach { array.put(stationToJson(it)) }
         prefs(context).edit().putString(CUSTOM_STATIONS, array.toString()).apply()
 
-        val restoredIds = readRemovedStationIds(context) - safe.map { it.id }.toSet()
-        prefs(context).edit().putStringSet(REMOVED_STATIONS, restoredIds).apply()
-        mergeKnownStations(context, safe)
+        val matchingRows = database(context).queryStationsByUrls(safe.map { it.url }.toSet())
+        val restoredIds = safe.map { it.id }.toSet() + matchingRows.map { it.id }.toSet()
+        val exclusions = readRemovedStationIds(context) - restoredIds
+        prefs(context).edit().putStringSet(REMOVED_STATIONS, exclusions).apply()
+        database(context).upsertStations(safe)
     }
 
     fun readFavorites(context: Context): Set<String> =
@@ -139,14 +141,23 @@ object RadioStationStore {
 
     fun removeStations(context: Context, ids: Set<String>) {
         if (ids.isEmpty()) return
-        val removedIds = readRemovedStationIds(context) + ids
+        val matchedRows = database(context).queryStationsByIds(ids)
+        val removedUrls = matchedRows.map { it.url.trim().lowercase(java.util.Locale.ROOT) }.toSet()
+        val matchingCustomIds = readCustomStations(context)
+            .filter { it.id in ids || it.url.trim().lowercase(java.util.Locale.ROOT) in removedUrls }
+            .map { it.id }
+            .toSet()
+        val allRemovedIds = ids + matchingCustomIds
+        val removedIds = readRemovedStationIds(context) + allRemovedIds
         prefs(context).edit().putStringSet(REMOVED_STATIONS, removedIds).apply()
         database(context).removeStationIds(ids)
         saveCustomStationsWithoutMerging(
             context,
-            readCustomStations(context).filterNot { it.id in ids }
+            readCustomStations(context).filterNot {
+                it.id in allRemovedIds || it.url.trim().lowercase(java.util.Locale.ROOT) in removedUrls
+            }
         )
-        saveFavorites(context, readFavorites(context) - ids)
+        saveFavorites(context, readFavorites(context) - allRemovedIds)
     }
 
     private fun saveCustomStationsWithoutMerging(context: Context, stations: List<Station>) {
