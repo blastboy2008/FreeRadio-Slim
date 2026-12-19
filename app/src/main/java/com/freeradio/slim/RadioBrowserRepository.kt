@@ -128,7 +128,7 @@ class RadioBrowserRepository {
                     source = "72FM",
                     countryCode = country,
                     countryName = selectedCountryName,
-                    groupIsGenre = !country.isNullOrBlank().not() && !genreId.isNullOrBlank()
+                    groupIsGenre = country.isNullOrBlank() && !genreId.isNullOrBlank()
                 )
             }
         }
@@ -150,19 +150,24 @@ class RadioBrowserRepository {
         var nextOffset = offset
         var hasMore = false
         val pageCount = if (offset == 0) initialPages.coerceIn(1, 5) else 1
-        repeat(pageCount) {
-            val page = loadStations(
-                genre = apiGenre,
-                search = search,
-                countryCode = country,
-                offset = nextOffset,
-                limit = 100
-            )
-            if (page.isEmpty()) return@repeat
+        for (pageIndex in 0 until pageCount) {
+            val page = runCatching {
+                loadStations(
+                    genre = apiGenre,
+                    search = search,
+                    countryCode = country,
+                    offset = nextOffset,
+                    limit = 100
+                )
+            }.getOrDefault(emptyList())
+            if (page.isEmpty()) {
+                hasMore = false
+                break
+            }
             candidates += page
             nextOffset += page.size
-            if (page.size == 100) hasMore = true
-            if (page.size < 100) return@repeat
+            hasMore = page.size == 100
+            if (page.size < 100) break
         }
 
         val removed = search.trim()
@@ -296,6 +301,7 @@ class RadioBrowserRepository {
     ): List<Station> {
         val result = mutableListOf<Station>()
         var pendingName: String? = null
+        var pendingGroup = ""
         var pendingTags: List<String> = emptyList()
 
         text.lineSequence().forEach { raw ->
@@ -304,6 +310,7 @@ class RadioBrowserRepository {
                 line.startsWith("#EXTINF", true) -> {
                     val groupTitle = Regex("""group-title=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
                         .find(line)?.groupValues?.getOrNull(1).orEmpty()
+                    pendingGroup = groupTitle
                     pendingTags = if (groupIsGenre) {
                         groupTitle.split(',', ';').map { it.trim() }.filter { it.isNotBlank() }
                     } else emptyList()
@@ -323,12 +330,13 @@ class RadioBrowserRepository {
                         url = line,
                         genre = tags.firstOrNull().orEmpty(),
                         country = countryForStation,
-                        countryCode = countryCode.orEmpty(),
+                        countryCode = detectedCountryCode.orEmpty(),
                         codec = codecFromUrl(line),
                         genreTags = tags,
                         source = source
                     )
                     pendingName = null
+                    pendingGroup = ""
                     pendingTags = emptyList()
                 }
             }
@@ -390,6 +398,14 @@ class RadioBrowserRepository {
             "latin" to "Латинская", "salsa" to "Сальса", "christian" to "Христианская"
         )
         return map[normalized] ?: value
+    }
+
+    private fun countryCodeFromName(countryName: String): String {
+        if (countryName.isBlank()) return ""
+        return Locale.getISOCountries().firstOrNull { code ->
+            Locale("", code).getDisplayCountry(Locale.ENGLISH).equals(countryName, ignoreCase = true) ||
+                Locale("", code).getDisplayCountry(Locale("ru")).equals(countryName, ignoreCase = true)
+        }.orEmpty()
     }
 
     private fun normalizeTag(value: String) =
