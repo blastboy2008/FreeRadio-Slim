@@ -113,8 +113,8 @@ class RadioPlaybackService : MediaSessionService() {
                     val icyTitle = entries.filterIsInstance<IcyInfo>()
                         .lastOrNull()?.title?.trim().orEmpty()
                     val id3Frames = entries.filterIsInstance<TextInformationFrame>()
-                    val id3Title = id3Frames.lastOrNull { it.id == "TIT2" }?.value?.trim().orEmpty()
-                    val id3Artist = id3Frames.lastOrNull { it.id == "TPE1" }?.value?.trim()
+                    val id3Title = id3Frames.lastOrNull { it.id == "TIT2" }?.values?.firstOrNull()?.trim().orEmpty()
+                    val id3Artist = id3Frames.lastOrNull { it.id == "TPE1" }?.values?.firstOrNull()?.trim()
                     val rawTitle = icyTitle.ifBlank { id3Title }
                     if (rawTitle.isBlank() || rawTitle == lastIcyTitle) return
                     updateNowPlayingMetadata(rawTitle, id3Artist)
