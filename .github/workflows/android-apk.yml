@@ -8,14 +8,20 @@ on:
       - 'app/**'
       - '*.gradle.kts'
       - 'gradle.properties'
-      - '.github/workflows/android-apk.yml'
+      - 'gradle/**'
+      - '.github/workflows/**'
+      - '.github/dependabot.yml'
 
 permissions:
   contents: read
 
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    name: Build debug APK
+    name: Build, lint and test Android app
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -27,19 +33,31 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle 8.9
+      - name: Set up Gradle 9.9.4
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.9'
+          gradle-version: '9.9.4'
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Show build tool versions
+        run: |
+          java --version
+          gradle --version
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Install Android SDK 37
+        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
 
       - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug
+        run: gradle --no-daemon --warning-mode all :app:assembleDebug
+
+      - name: Run Android lint
+        run: gradle --no-daemon --warning-mode all :app:lintDebug
+
+      - name: Run unit tests
+        run: gradle --no-daemon --warning-mode all :app:testDebugUnitTest
 
       - name: Upload APK
         uses: actions/upload-artifact@v7
@@ -47,4 +65,13 @@ jobs:
           name: FreeRadio-Slim-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: FreeRadio-Slim-lint-report
+          path: app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
           retention-days: 14
