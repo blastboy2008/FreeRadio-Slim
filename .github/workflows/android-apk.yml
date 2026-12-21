@@ -9,6 +9,7 @@ on:
       - '*.gradle.kts'
       - 'gradle.properties'
       - 'gradle/**'
+      - 'lint.xml'
       - '.github/workflows/**'
       - '.github/dependabot.yml'
 
