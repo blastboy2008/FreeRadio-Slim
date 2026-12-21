@@ -1,6 +1,7 @@
 package com.freeradio.slim
 
 import android.content.Context
+import androidx.core.content.edit
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -94,10 +95,10 @@ class RadioCatalogSyncWorker(
                 if (cursor.isNullOrBlank()) {
                     cursor = repository.loadLatestChangeUuid()
                         ?: return@withContext Result.retry()
-                    preferences.edit()
-                        .putString("catalog_last_change_uuid", cursor)
-                        .putLong("catalog_last_sync_epoch_ms", System.currentTimeMillis())
-                        .apply()
+                    preferences.edit {
+                        putString("catalog_last_change_uuid", cursor)
+                        putLong("catalog_last_sync_epoch_ms", System.currentTimeMillis())
+                    }
                 }
 
                 if (!preferences.getBoolean("catalog_iprd_seeded", false)) {
@@ -120,10 +121,10 @@ class RadioCatalogSyncWorker(
                             countryImported += allowedStations.size
                         }
                     }
-                    preferences.edit()
-                        .putBoolean("catalog_iprd_seeded", true)
-                        .putInt("catalog_iprd_station_count", iprdStations.size + countryImported)
-                        .apply()
+                    preferences.edit {
+                        putBoolean("catalog_iprd_seeded", true)
+                        putInt("catalog_iprd_station_count", iprdStations.size + countryImported)
+                    }
                 }
 
                 var offset = preferences.getInt("catalog_initial_offset", 0)
@@ -142,7 +143,7 @@ class RadioCatalogSyncWorker(
                     database.upsertStations(allowedPage)
                     imported += page.size
                     offset += page.size
-                    preferences.edit().putInt("catalog_initial_offset", offset).apply()
+                    preferences.edit { putInt("catalog_initial_offset", offset) }
 
                     if (page.size < pageSize) {
                         completed = true
@@ -165,16 +166,16 @@ class RadioCatalogSyncWorker(
                     val changedStations = repository.loadStationsByUuids(changedIds)
                     database.upsertStations(changedStations.filterNot { it.id in removedIds })
                     currentCursor = nextCursor
-                    preferences.edit().putString("catalog_last_change_uuid", currentCursor).apply()
+                    preferences.edit { putString("catalog_last_change_uuid", currentCursor) }
                     if (changedIds.size < pageSize) break
                 }
 
-                preferences.edit()
-                    .putBoolean("catalog_initial_complete", true)
-                    .putLong("catalog_initial_completed_at", System.currentTimeMillis())
-                    .putLong("catalog_last_sync_at", System.currentTimeMillis())
-                    .putLong("catalog_last_sync_epoch_ms", syncStartedAt)
-                    .apply()
+                preferences.edit {
+                    putBoolean("catalog_initial_complete", true)
+                    putLong("catalog_initial_completed_at", System.currentTimeMillis())
+                    putLong("catalog_last_sync_at", System.currentTimeMillis())
+                    putLong("catalog_last_sync_epoch_ms", syncStartedAt)
+                }
 
                 val constraints = Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -207,17 +208,17 @@ class RadioCatalogSyncWorker(
                 }
 
                 cursor = nextCursor
-                preferences.edit().putString("catalog_last_change_uuid", cursor).apply()
+                preferences.edit { putString("catalog_last_change_uuid", cursor) }
                 processedChanges += changedIds.size
                 batches++
                 if (changedIds.size < pageSize) break
             }
 
-            preferences.edit()
-                .putLong("catalog_last_sync_at", System.currentTimeMillis())
-                .putLong("catalog_last_sync_epoch_ms", syncStartedAt)
-                .putInt("catalog_last_sync_changes", processedChanges)
-                .apply()
+            preferences.edit {
+                putLong("catalog_last_sync_at", System.currentTimeMillis())
+                putLong("catalog_last_sync_epoch_ms", syncStartedAt)
+                putInt("catalog_last_sync_changes", processedChanges)
+            }
             Result.success()
         } catch (_: Exception) {
             Result.retry()
