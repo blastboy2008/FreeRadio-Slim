@@ -11,7 +11,11 @@ val releaseSigningConfigured = !releaseKeystorePath.isNullOrBlank() &&
 
 android {
     namespace = "com.freeradio.slim"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.freeradio.slim"
