@@ -1,5 +1,3 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class)
-
 package com.freeradio.slim
 
 import android.app.PendingIntent
@@ -161,15 +159,18 @@ class RadioPlaybackService : MediaSessionService() {
         val audioSessionId = player.audioSessionId
         if (audioSessionId <= 0) return
 
-        runCatching {
+        try {
             val effect = BassBoost(0, audioSessionId)
             if (!effect.hasControl() || !effect.strengthSupported) {
                 effect.release()
-                return@runCatching
+                return
             }
             effect.setStrength((bassBoostPercent * 10).toShort())
             effect.enabled = true
             bassBoost = effect
+        } catch (_: RuntimeException) {
+            // BassBoost is optional and not supported by every Android audio implementation.
+            bassBoost = null
         }
     }
 
