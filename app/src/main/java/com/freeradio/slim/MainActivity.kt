@@ -934,14 +934,14 @@ private fun SettingsScreen(
         SliderState(
             value = settingsPrefs.getFloat("buffer_seconds", 5f).coerceIn(5f, 60f),
             steps = 54,
-            valueRange = 5f..60f
+            trackRange = 5f..60f
         )
     }
     val bassSliderState = remember(settingsPrefs) {
         SliderState(
             value = settingsPrefs.getFloat("bass_boost", 0f).coerceIn(0f, 100f),
             steps = 99,
-            valueRange = 0f..100f
+            trackRange = 0f..100f
         )
     }
     var updateMessage by remember { mutableStateOf(tr(language, "updates")) }
