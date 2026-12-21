@@ -141,7 +141,7 @@ class AppUpdater(private val context: Context) {
                 if (read > 0) digest.update(buffer, 0, read)
             }
         }
-        return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+        return digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
     }
 
     private fun install(apk: File) {
