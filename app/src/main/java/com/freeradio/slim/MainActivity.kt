@@ -1,5 +1,3 @@
-@file:OptIn(androidx.media3.common.util.UnstableApi::class)
-
 package com.freeradio.slim
 
 import android.Manifest
@@ -42,7 +40,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.concurrent.Executors
-import kotlin.math.roundToInt
 
 private val AppBackground = Color(0xFF101216)
 private val AppPanel = Color(0xFF1A1E25)
@@ -826,7 +823,6 @@ private fun CountrySelectDialog(
                 LazyColumn(Modifier.weight(1f)) {
                     item {
                         ListItem(
-                            headlineContent = { Text(tr(language, "all_countries")) },
                             leadingContent = {
                                 Icon(
                                     if (selectedCountry == null) Icons.Default.RadioButtonChecked else Icons.Default.RadioButtonUnchecked,
@@ -834,11 +830,12 @@ private fun CountrySelectDialog(
                                 )
                             },
                             modifier = Modifier.clickable { onSelect(null) }
-                        )
+                        ) {
+                            Text(tr(language, "all_countries"))
+                        }
                     }
                     items(filtered, key = { it.code }) { country ->
                         ListItem(
-                            headlineContent = { Text(country.name) },
                             supportingContent = { Text("${country.code} · ${country.stationCount}") },
                             leadingContent = {
                                 Icon(
@@ -847,7 +844,9 @@ private fun CountrySelectDialog(
                                 )
                             },
                             modifier = Modifier.clickable { onSelect(country) }
-                        )
+                        ) {
+                            Text(country.name)
+                        }
                     }
                 }
             }
@@ -907,7 +906,6 @@ private fun LocalMusicScreen(
         LazyColumn {
             items(tracks, key = { it.uri }) { track ->
                 ListItem(
-                    headlineContent = { Text(track.title) },
                     supportingContent = { Text(track.artist) },
                     leadingContent = { Icon(Icons.Default.MusicNote, null) },
                     modifier = Modifier.clickable {
@@ -915,7 +913,9 @@ private fun LocalMusicScreen(
                         controller?.prepare()
                         controller?.play()
                     }
-                )
+                ) {
+                    Text(track.title)
+                }
             }
         }
     }
@@ -930,8 +930,20 @@ private fun SettingsScreen(
     val settingsPrefs = remember(context) {
         context.getSharedPreferences(RadioStationStore.PREFS, Context.MODE_PRIVATE)
     }
-    var buffer by remember(settingsPrefs) { mutableFloatStateOf(settingsPrefs.getFloat("buffer_seconds", 5f)) }
-    var bass by remember(settingsPrefs) { mutableFloatStateOf(settingsPrefs.getFloat("bass_boost", 0f)) }
+    val bufferSliderState = remember(settingsPrefs) {
+        SliderState(
+            value = settingsPrefs.getFloat("buffer_seconds", 5f).coerceIn(5f, 60f),
+            steps = 54,
+            valueRange = 5f..60f
+        )
+    }
+    val bassSliderState = remember(settingsPrefs) {
+        SliderState(
+            value = settingsPrefs.getFloat("bass_boost", 0f).coerceIn(0f, 100f),
+            steps = 99,
+            valueRange = 0f..100f
+        )
+    }
     var updateMessage by remember { mutableStateOf(tr(language, "updates")) }
     var updateInfo by remember { mutableStateOf<AppUpdate?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -941,8 +953,8 @@ private fun SettingsScreen(
 
     val persistSoundSettings = {
         val saved = settingsPrefs.edit()
-            .putFloat("buffer_seconds", buffer)
-            .putFloat("bass_boost", bass)
+            .putFloat("buffer_seconds", bufferSliderState.value)
+            .putFloat("bass_boost", bassSliderState.value)
             .commit()
         settingsSaveMessage = tr(language, if (saved) "settings_saved" else "settings_save_error")
     }
@@ -962,23 +974,19 @@ private fun SettingsScreen(
             )
         }
 
-        Divider(color = Color(0xFF30343D))
+        HorizontalDivider(color = Color(0xFF30343D))
         Text(tr(language, "settings_sound"), style = MaterialTheme.typography.titleLarge)
-        Text(tr(language, "target_buffer", "seconds" to buffer.toInt().toString()))
+        Text(tr(language, "target_buffer", "seconds" to bufferSliderState.value.toInt().toString()))
         Slider(
-            value = buffer,
-            onValueChange = { buffer = it.roundToInt().coerceIn(5, 60).toFloat() },
-            onValueChangeFinished = persistSoundSettings,
-            valueRange = 5f..60f,
-            steps = 54
+            state = bufferSliderState,
+            onValueChange = { bufferSliderState.value = it },
+            onValueChangeFinished = persistSoundSettings
         )
-        Text(tr(language, "bass_boost", "percent" to bass.toInt().toString()))
+        Text(tr(language, "bass_boost", "percent" to bassSliderState.value.toInt().toString()))
         Slider(
-            value = bass,
-            onValueChange = { bass = it.roundToInt().coerceIn(0, 100).toFloat() },
-            onValueChangeFinished = persistSoundSettings,
-            valueRange = 0f..100f,
-            steps = 99
+            state = bassSliderState,
+            onValueChange = { bassSliderState.value = it },
+            onValueChangeFinished = persistSoundSettings
         )
         Text(tr(language, "eq_note"), color = AppMuted)
         Text(tr(language, "buffer_note"), color = AppMuted)
@@ -986,7 +994,7 @@ private fun SettingsScreen(
             Text(settingsSaveMessage, color = AppMuted, style = MaterialTheme.typography.bodySmall)
         }
 
-        Divider(color = Color(0xFF30343D), modifier = Modifier.padding(vertical = 6.dp))
+        HorizontalDivider(color = Color(0xFF30343D), modifier = Modifier.padding(vertical = 6.dp))
         Text(tr(language, "updates"), style = MaterialTheme.typography.titleLarge)
         Button(
             enabled = !busy,
