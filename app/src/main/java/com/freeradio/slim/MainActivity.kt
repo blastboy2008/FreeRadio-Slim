@@ -50,6 +50,7 @@ private val AppMuted = Color(0xFF9BA2AE)
 private val OfflineGray = Color(0xFF363A40)
 private const val DAY_MS = 24L * 60L * 60L * 1000L
 
+@androidx.media3.common.util.UnstableApi
 class MainActivity : ComponentActivity() {
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private val askAudio = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -77,6 +78,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@androidx.media3.common.util.UnstableApi
 @Composable
 private fun FreeRadioApp(context: Context) {
     val repo = remember { RadioBrowserRepository() }
