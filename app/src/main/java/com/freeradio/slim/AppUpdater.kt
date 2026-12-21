@@ -73,6 +73,7 @@ class AppUpdater(private val context: Context) {
     }
 
     fun downloadAndInstall(update: AppUpdate, onProgress: (Int) -> Unit) {
+        ensureInstallPermission()
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val partialApk = File(dir, "freeradio-update.apk.part")
         val apk = File(dir, "freeradio-update.apk")
@@ -144,7 +145,7 @@ class AppUpdater(private val context: Context) {
         return digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
     }
 
-    private fun install(apk: File) {
+    private fun ensureInstallPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
@@ -152,9 +153,11 @@ class AppUpdater(private val context: Context) {
                 .setData(Uri.parse("package:${context.packageName}"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(settings)
-            throw IOException("Разрешите установку неизвестных приложений для FreeRadio-Slim и повторите установку")
+            throw IOException("Разрешите установку неизвестных приложений для FreeRadio-Slim и повторите скачивание")
         }
+    }
 
+    private fun install(apk: File) {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
