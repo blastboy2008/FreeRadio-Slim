@@ -3,6 +3,7 @@ package com.freeradio.slim
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import androidx.core.content.FileProvider
 import okhttp3.OkHttpClient
@@ -53,7 +54,7 @@ class AppUpdater(private val context: Context) {
                 sha256 = json.optString("sha256", "")
             )
 
-            val apkUri = Uri.parse(update.apkUrl)
+            val apkUri = update.apkUrl.toUri()
             if (apkUri.scheme != "https" || apkUri.host != "github.com") {
                 throw IOException("Ссылка на APK должна вести на GitHub по HTTPS")
             }
@@ -146,11 +147,9 @@ class AppUpdater(private val context: Context) {
     }
 
     private fun ensureInstallPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
-        ) {
+        if (!context.packageManager.canRequestPackageInstalls()) {
             val settings = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-                .setData(Uri.parse("package:${context.packageName}"))
+                .setData("package:${context.packageName}".toUri())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(settings)
             throw IOException("Разрешите установку неизвестных приложений для FreeRadio-Slim и повторите скачивание")
