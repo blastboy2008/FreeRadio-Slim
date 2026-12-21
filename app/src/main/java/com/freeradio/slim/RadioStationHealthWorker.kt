@@ -230,10 +230,17 @@ class RadioStationHealthWorker(
         try {
             val currentTime = System.currentTimeMillis()
             val brokenIds = RadioBrowserRepository().loadBrokenStationUuids()
-            RadioCatalogDatabase.get(applicationContext).updateRadioBrowserHealth(brokenIds, currentTime)
+            val database = RadioCatalogDatabase.get(applicationContext)
+            database.updateRadioBrowserHealth(brokenIds, currentTime)
+            val expiredRadioBrowser = database.findExpiredRadioBrowserStations(
+                currentTime - 7L * 24L * 60L * 60L * 1000L
+            )
 
             val dueStations = RadioStationStore.readStationsForHealth(applicationContext, limit = 1000)
-            if (dueStations.isEmpty()) return@withContext Result.success()
+            if (dueStations.isEmpty()) {
+                RadioStationStore.removeStations(applicationContext, expiredRadioBrowser)
+                return@withContext Result.success()
+            }
 
             val dueIds = dueStations.map { it.id }.toSet()
             val previousHealth = RadioStationStore.readHealth(applicationContext, dueIds).toMutableMap()
@@ -266,7 +273,7 @@ class RadioStationHealthWorker(
             }
 
             RadioStationStore.saveHealth(applicationContext, previousHealth)
-            RadioStationStore.removeStations(applicationContext, expired)
+            RadioStationStore.removeStations(applicationContext, expired + expiredRadioBrowser)
             Result.success()
         } catch (_: Exception) {
             Result.retry()
