@@ -163,7 +163,7 @@ class RadioPlaybackService : MediaSessionService() {
 
         runCatching {
             val effect = BassBoost(0, audioSessionId)
-            if (!effect.hasControl || !effect.strengthSupported) {
+            if (!effect.hasControl() || !effect.strengthSupported) {
                 effect.release()
                 return@runCatching
             }
@@ -179,7 +179,7 @@ class RadioPlaybackService : MediaSessionService() {
         if (safeSeconds == bufferSeconds) return
 
         val previous = player
-        val items = previous.mediaItems
+        val items = (0 until previous.mediaItemCount).map { previous.getMediaItemAt(it) }
         val currentIndex = previous.currentMediaItemIndex
         val shouldResume = previous.playWhenReady
 
