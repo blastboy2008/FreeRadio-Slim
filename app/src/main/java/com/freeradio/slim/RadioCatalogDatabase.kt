@@ -1,6 +1,7 @@
 package com.freeradio.slim
 
 import android.content.ContentValues
+import androidx.core.database.sqlite.transaction
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
@@ -61,8 +62,7 @@ class RadioCatalogDatabase private constructor(context: Context) :
     fun upsertStations(stations: List<Station>) {
         if (stations.isEmpty()) return
         val db = writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             stations.forEach { incoming ->
                 val url = incoming.url.trim()
                 if (!isHttpUrl(url)) return@forEach
@@ -91,9 +91,6 @@ class RadioCatalogDatabase private constructor(context: Context) :
                 }
                 db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -170,8 +167,7 @@ class RadioCatalogDatabase private constructor(context: Context) :
      */
     fun updateRadioBrowserHealth(brokenStationIds: Set<String>, checkedAt: Long) {
         val db = writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             db.execSQL("CREATE TEMP TABLE IF NOT EXISTS tmp_broken_station_ids (station_id TEXT PRIMARY KEY)")
             db.delete("tmp_broken_station_ids", null, null)
             brokenStationIds.forEach { id ->
@@ -209,9 +205,6 @@ class RadioCatalogDatabase private constructor(context: Context) :
                 """.trimIndent(),
                 arrayOf(checkedAt)
             )
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
@@ -273,8 +266,7 @@ class RadioCatalogDatabase private constructor(context: Context) :
     fun saveHealth(health: Map<String, StationHealth>) {
         if (health.isEmpty()) return
         val db = writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             health.forEach { (id, state) ->
                 val values = ContentValues().apply {
                     put("health_working", if (state.working) 1 else 0)
@@ -283,25 +275,18 @@ class RadioCatalogDatabase private constructor(context: Context) :
                 }
                 db.update(TABLE, values, "station_id=?", arrayOf(id))
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
     fun removeStationIds(ids: Set<String>) {
         if (ids.isEmpty()) return
         val db = writableDatabase
-        db.beginTransaction()
-        try {
+        db.transaction {
             ids.chunked(400).forEach { chunk ->
                 val placeholders = chunk.joinToString(",") { "?" }
                 val values = ContentValues().apply { put("is_removed", 1) }
                 db.update(TABLE, values, "station_id IN ($placeholders)", chunk.toTypedArray())
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
