@@ -42,6 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 private val AppBackground = Color(0xFF101216)
 private val AppPanel = Color(0xFF1A1E25)
@@ -935,7 +936,16 @@ private fun SettingsScreen(
     var updateInfo by remember { mutableStateOf<AppUpdate?>(null) }
     var busy by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
+    var settingsSaveMessage by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+
+    val persistSoundSettings = {
+        val saved = settingsPrefs.edit()
+            .putFloat("buffer_seconds", buffer)
+            .putFloat("bass_boost", bass)
+            .commit()
+        settingsSaveMessage = tr(language, if (saved) "settings_saved" else "settings_save_error")
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(tr(language, "language"), style = MaterialTheme.typography.titleLarge)
@@ -955,11 +965,26 @@ private fun SettingsScreen(
         Divider(color = Color(0xFF30343D))
         Text(tr(language, "settings_sound"), style = MaterialTheme.typography.titleLarge)
         Text(tr(language, "target_buffer", "seconds" to buffer.toInt().toString()))
-        Slider(value = buffer, onValueChange = { buffer = it; settingsPrefs.edit().putFloat("buffer_seconds", it).apply() }, valueRange = 5f..60f, steps = 1)
-        Text(tr(language, "bass_boost"))
-        Slider(value = bass, onValueChange = { bass = it; settingsPrefs.edit().putFloat("bass_boost", it).apply() }, valueRange = 0f..100f)
+        Slider(
+            value = buffer,
+            onValueChange = { buffer = it.roundToInt().coerceIn(5, 60).toFloat() },
+            onValueChangeFinished = persistSoundSettings,
+            valueRange = 5f..60f,
+            steps = 54
+        )
+        Text(tr(language, "bass_boost", "percent" to bass.toInt().toString()))
+        Slider(
+            value = bass,
+            onValueChange = { bass = it.roundToInt().coerceIn(0, 100).toFloat() },
+            onValueChangeFinished = persistSoundSettings,
+            valueRange = 0f..100f,
+            steps = 99
+        )
         Text(tr(language, "eq_note"), color = AppMuted)
         Text(tr(language, "buffer_note"), color = AppMuted)
+        if (settingsSaveMessage.isNotBlank()) {
+            Text(settingsSaveMessage, color = AppMuted, style = MaterialTheme.typography.bodySmall)
+        }
 
         Divider(color = Color(0xFF30343D), modifier = Modifier.padding(vertical = 6.dp))
         Text(tr(language, "updates"), style = MaterialTheme.typography.titleLarge)
