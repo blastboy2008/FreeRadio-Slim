@@ -215,6 +215,25 @@ class RadioCatalogDatabase private constructor(context: Context) :
         }
     }
 
+    fun findExpiredRadioBrowserStations(failedBefore: Long): Set<String> {
+        return readableDatabase.rawQuery(
+            """
+            SELECT station_id FROM $TABLE
+            WHERE is_removed=0
+              AND is_custom=0
+              AND source LIKE '%Radio Browser%'
+              AND health_working=0
+              AND failed_since>0
+              AND failed_since<=?
+            """.trimIndent(),
+            arrayOf(failedBefore.toString())
+        ).use { cursor ->
+            buildSet {
+                while (cursor.moveToNext()) add(cursor.getString(0))
+            }
+        }
+    }
+
     fun readHealth(stationIds: Set<String>? = null): Map<String, StationHealth> {
         val result = linkedMapOf<String, StationHealth>()
         if (stationIds.isNullOrEmpty()) {
