@@ -44,11 +44,26 @@ jobs:
           java --version
           gradle --version
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+      - name: Install official Android CLI
+        shell: bash
+        run: |
+          curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
+          ANDROID_CLI_PATH="$(command -v android || find "$HOME" -type f -name android -executable -print -quit)"
+          if [ -z "$ANDROID_CLI_PATH" ]; then
+            echo "::error::Android CLI installation did not provide the android executable"
+            exit 1
+          fi
+          echo "$(dirname "$ANDROID_CLI_PATH")" >> "$GITHUB_PATH"
+          echo "ANDROID_CLI_PATH=$ANDROID_CLI_PATH" >> "$GITHUB_ENV"
 
-      - name: Install Android SDK 37
-        run: sdkmanager "platforms;android-37" "build-tools;37.0.0"
+      - name: Install Android SDK 37 with Android CLI
+        shell: bash
+        run: |
+          SDK_ROOT="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          "$ANDROID_CLI_PATH" --sdk="$SDK_ROOT" sdk install platforms/android-37 build-tools/36.0.0 platform-tools
 
       - name: Build debug APK
         run: gradle --no-daemon --warning-mode all :app:assembleDebug
