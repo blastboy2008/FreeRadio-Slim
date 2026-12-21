@@ -1,6 +1,7 @@
 package com.freeradio.slim
 
 import android.content.Context
+import androidx.core.content.edit
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -73,7 +74,7 @@ object RadioStationStore {
         if (preferences.getBoolean(LEGACY_MIGRATED, false)) return
         val legacy = readStationArray(context, "known_stations")
         if (legacy.isNotEmpty()) database(context).upsertStations(legacy)
-        preferences.edit().putBoolean(LEGACY_MIGRATED, true).apply()
+        preferences.edit { putBoolean(LEGACY_MIGRATED, true) }
     }
 
     fun readKnownStations(context: Context): List<Station> {
@@ -110,12 +111,12 @@ object RadioStationStore {
         val safe = stations.map { it.copy(isCustom = true, source = if (it.source == "Radio Browser") "Custom" else it.source) }
         val array = JSONArray()
         safe.forEach { array.put(stationToJson(it)) }
-        prefs(context).edit().putString(CUSTOM_STATIONS, array.toString()).apply()
+        prefs(context).edit { putString(CUSTOM_STATIONS, array.toString()) }
 
         val matchingRows = database(context).queryStationsByUrls(safe.map { it.url }.toSet())
         val restoredIds = safe.map { it.id }.toSet() + matchingRows.map { it.id }.toSet()
         val exclusions = readRemovedStationIds(context) - restoredIds
-        prefs(context).edit().putStringSet(REMOVED_STATIONS, exclusions).apply()
+        prefs(context).edit { putStringSet(REMOVED_STATIONS, exclusions) }
         database(context).upsertStations(safe)
     }
 
@@ -126,7 +127,7 @@ object RadioStationStore {
         prefs(context).getStringSet(REMOVED_STATIONS, emptySet())?.toSet() ?: emptySet()
 
     fun saveFavorites(context: Context, favorites: Set<String>) {
-        prefs(context).edit().putStringSet(FAVORITES, favorites).apply()
+        prefs(context).edit { putStringSet(FAVORITES, favorites) }
     }
 
     fun readHealth(context: Context): Map<String, StationHealth> =
@@ -149,7 +150,7 @@ object RadioStationStore {
             .toSet()
         val allRemovedIds = ids + matchingCustomIds
         val removedIds = readRemovedStationIds(context) + allRemovedIds
-        prefs(context).edit().putStringSet(REMOVED_STATIONS, removedIds).apply()
+        prefs(context).edit { putStringSet(REMOVED_STATIONS, removedIds) }
         database(context).removeStationIds(ids)
         saveCustomStationsWithoutMerging(
             context,
@@ -163,7 +164,7 @@ object RadioStationStore {
     private fun saveCustomStationsWithoutMerging(context: Context, stations: List<Station>) {
         val array = JSONArray()
         stations.forEach { array.put(stationToJson(it.copy(isCustom = true))) }
-        prefs(context).edit().putString(CUSTOM_STATIONS, array.toString()).apply()
+        prefs(context).edit { putString(CUSTOM_STATIONS, array.toString()) }
     }
 
     private fun readStationArray(context: Context, key: String): List<Station> {
@@ -200,7 +201,7 @@ object RadioHealthScheduler {
                 ExistingWorkPolicy.KEEP,
                 initial
             )
-            preferences.edit().putBoolean("radio-health-initial-scheduled", true).apply()
+            preferences.edit { putBoolean("radio-health-initial-scheduled", true) }
         }
 
         val daily = PeriodicWorkRequestBuilder<RadioStationHealthWorker>(24, TimeUnit.HOURS)
