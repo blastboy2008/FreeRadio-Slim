@@ -17,6 +17,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import kotlinx.coroutines.*
 
+@androidx.media3.common.util.UnstableApi
 class RadioPlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private var standby: ExoPlayer? = null
