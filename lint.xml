@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <!-- Keep targetSdk 36 until Android 17 background-media playback behavior is tested on devices.
+         compileSdk is already 37.2; the runtime behavior opt-in is deliberately separate. -->
+    <issue id="OldTargetApi" severity="ignore" />
+</lint>
