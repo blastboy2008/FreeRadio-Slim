@@ -94,8 +94,8 @@ class RadioBrowserRepository {
     fun loadIprdCountryCatalog(countryCode: String, language: String = "en"): List<Station> {
         val code = countryCode.uppercase(Locale.ROOT)
         if (code.length != 2) return emptyList()
-        val locale = if (language == "ru") Locale("ru") else Locale.ENGLISH
-        val name = Locale("", code).getDisplayCountry(locale).ifBlank { code }
+        val locale = if (language == "ru") Locale.forLanguageTag("ru") else Locale.ENGLISH
+        val name = Locale.forLanguageTag("und-${code}").getDisplayCountry(locale).ifBlank { code }
         val playlistUrl = "$iprdBase/by_country/" + code.lowercase(Locale.ROOT) + ".m3u"
         return parseM3u(
             text = fetchText(playlistUrl),
@@ -122,7 +122,7 @@ class RadioBrowserRepository {
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Radio Browser HTTP " + response.code)
-            return JSONArray(response.body?.string().orEmpty())
+            return JSONArray(response.body.string())
         }
     }
 
@@ -174,7 +174,7 @@ class RadioBrowserRepository {
     }
 
     fun loadCountries(language: String): List<RadioCountry> {
-        val displayLocale = if (language == "en") Locale.ENGLISH else Locale("ru")
+        val displayLocale = if (language == "en") Locale.ENGLISH else Locale.forLanguageTag("ru")
         val countryMap = LinkedHashMap<String, RadioCountry>()
 
         try {
@@ -184,12 +184,12 @@ class RadioBrowserRepository {
                 .build()
             client.newCall(request).execute().use { response ->
                 if (response.isSuccessful) {
-                    val array = JSONArray(response.body?.string().orEmpty())
+                    val array = JSONArray(response.body.string())
                     for (index in 0 until array.length()) {
                         val item = array.optJSONObject(index) ?: continue
                         val code = item.optString("name").uppercase(Locale.ROOT)
                         if (code.length != 2) continue
-                        val name = Locale("", code).getDisplayCountry(displayLocale).ifBlank { code }
+                        val name = Locale.forLanguageTag("und-${code}").getDisplayCountry(displayLocale).ifBlank { code }
                         countryMap[code] = RadioCountry(
                             code = code,
                             name = name,
@@ -207,7 +207,7 @@ class RadioBrowserRepository {
             val code = entry.id.uppercase(Locale.ROOT)
             if (code.length != 2) return@forEach
             val existing = countryMap[code]
-            val name = Locale("", code).getDisplayCountry(displayLocale)
+            val name = Locale.forLanguageTag("und-${code}").getDisplayCountry(displayLocale)
                 .ifBlank { entry.name.ifBlank { code } }
             countryMap[code] = RadioCountry(
                 code = code,
@@ -222,7 +222,7 @@ class RadioBrowserRepository {
             if (code !in countryMap) {
                 countryMap[code] = RadioCountry(
                     code = code,
-                    name = Locale("", code).getDisplayCountry(displayLocale).ifBlank { code },
+                    name = Locale.forLanguageTag("und-${code}").getDisplayCountry(displayLocale).ifBlank { code },
                     stationCount = 0,
                     playlistUrl = null
                 )
@@ -242,7 +242,7 @@ class RadioBrowserRepository {
         val candidates = mutableListOf<Station>()
         val index = loadPlaylistIndex()
         val country = countryCode?.uppercase(Locale.ROOT)
-        val selectedCountryName = country?.let { Locale("", it).getDisplayCountry(if (language == "en") Locale.ENGLISH else Locale("ru")) }.orEmpty()
+        val selectedCountryName = country?.let { Locale.forLanguageTag("und-${it}").getDisplayCountry(if (language == "en") Locale.ENGLISH else Locale.forLanguageTag("ru")) }.orEmpty()
 
         val selectedPlaylist = when {
             !country.isNullOrBlank() -> index.firstOrNull { it.type == "country" && it.id.equals(country, true) }
@@ -251,21 +251,23 @@ class RadioBrowserRepository {
         }
 
         selectedPlaylist?.let { entry ->
-            runCatching {
-                val text = fetchText(entry.url)
+            try {
+                val playlistText = fetchText(entry.url)
                 candidates += parseM3u(
-                    text = text,
+                    text = playlistText,
                     source = "72FM",
                     countryCode = country,
                     countryName = selectedCountryName,
                     groupIsGenre = country.isNullOrBlank() && !genreId.isNullOrBlank()
                 )
+            } catch (_: Exception) {
+                // The external genre/country playlist is optional; continue with Radio Browser.
             }
         }
 
         if (!country.isNullOrBlank()) {
             val iprdUrl = "$iprdBase/by_country/${country.lowercase(Locale.ROOT)}.m3u"
-            runCatching {
+            try {
                 candidates += parseM3u(
                     text = fetchText(iprdUrl),
                     source = "IPRD",
@@ -273,6 +275,8 @@ class RadioBrowserRepository {
                     countryName = selectedCountryName,
                     groupIsGenre = true
                 )
+            } catch (_: Exception) {
+                // Some countries do not have an IPRD playlist.
             }
         }
 
@@ -362,7 +366,7 @@ class RadioBrowserRepository {
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Radio catalog unavailable: HTTP ${response.code}")
-            val array = JSONArray(response.body?.string().orEmpty())
+            val array = JSONArray(response.body.string())
             return (0 until array.length()).mapNotNull { index ->
                 val item = array.optJSONObject(index) ?: return@mapNotNull null
                 val stream = item.optString("url_resolved").ifBlank { item.optString("url") }
@@ -544,8 +548,8 @@ class RadioBrowserRepository {
     private fun countryCodeFromName(countryName: String): String {
         if (countryName.isBlank()) return ""
         return Locale.getISOCountries().firstOrNull { code ->
-            Locale("", code).getDisplayCountry(Locale.ENGLISH).equals(countryName, ignoreCase = true) ||
-                Locale("", code).getDisplayCountry(Locale("ru")).equals(countryName, ignoreCase = true)
+            Locale.forLanguageTag("und-${code}").getDisplayCountry(Locale.ENGLISH).equals(countryName, ignoreCase = true) ||
+                Locale.forLanguageTag("und-${code}").getDisplayCountry(Locale.forLanguageTag("ru")).equals(countryName, ignoreCase = true)
         }.orEmpty()
     }
 
@@ -573,7 +577,7 @@ class RadioBrowserRepository {
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Source returned HTTP ${response.code}")
-            return response.body?.string().orEmpty()
+            return response.body.string()
         }
     }
 
