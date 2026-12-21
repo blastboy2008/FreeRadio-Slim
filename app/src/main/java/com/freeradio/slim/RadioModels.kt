@@ -39,10 +39,6 @@ data class StationHealth(
     val lastCheckedAt: Long = 0L
 )
 
-enum class BufferTier(val seconds: Int) {
-    QUICK(5), STABLE(20), MAXIMUM(60)
-}
-
 data class GenreOption(
     val tag: String,
     val label: String,
