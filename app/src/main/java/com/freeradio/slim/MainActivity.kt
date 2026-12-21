@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.core.net.toUri
+import androidx.core.content.edit
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
@@ -127,7 +129,7 @@ private fun FreeRadioApp(context: Context) {
                         customStations = (customStations + imported).distinctBy { it.url }
                         RadioStationStore.saveCustomStations(context, customStations)
                         showMine = true
-                        prefs.edit().putBoolean("show_my_stations", true).apply()
+                        prefs.edit { putBoolean("show_my_stations", true) }
                         knownStations = RadioStationStore.readStationsByIds(context, favorites)
                         status = tr(language, "playlist_imported", "count" to imported.size.toString())
                     }
@@ -400,7 +402,7 @@ private fun FreeRadioApp(context: Context) {
                     navItems.forEach { (key, icon) ->
                         NavigationBarItem(
                             selected = tab == key,
-                            onClick = { tab = key; prefs.edit().putString("selected_tab", key).apply() },
+                            onClick = { tab = key; prefs.edit { putString("selected_tab", key) } },
                             icon = { Icon(icon, null) },
                             label = { Text(tr(language, key)) }
                         )
@@ -433,7 +435,7 @@ private fun FreeRadioApp(context: Context) {
                     "radio" -> {
                         OutlinedTextField(
                             value = search,
-                            onValueChange = { search = it; prefs.edit().putString("station_search", it).apply() },
+                            onValueChange = { search = it; prefs.edit { putString("station_search", it) } },
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = { Text(tr(language, "search")) },
                             leadingIcon = { Icon(Icons.Default.Search, null) },
@@ -448,12 +450,12 @@ private fun FreeRadioApp(context: Context) {
                         ) {
                             FilterChip(
                                 selected = !showMine,
-                                onClick = { showMine = false; prefs.edit().putBoolean("show_my_stations", false).apply() },
+                                onClick = { showMine = false; prefs.edit { putBoolean("show_my_stations", false) } },
                                 label = { Text(tr(language, "catalog")) }
                             )
                             FilterChip(
                                 selected = showMine,
-                                onClick = { showMine = true; prefs.edit().putBoolean("show_my_stations", true).apply() },
+                                onClick = { showMine = true; prefs.edit { putBoolean("show_my_stations", true) } },
                                 label = { Text(tr(language, "my_stations")) }
                             )
                             Spacer(Modifier.weight(1f))
@@ -486,7 +488,7 @@ private fun FreeRadioApp(context: Context) {
                                 items(genres, key = { it.tag }) { genre ->
                                     FilterChip(
                                         selected = selectedGenre == genre.tag,
-                                        onClick = { selectedGenre = genre.tag; prefs.edit().putString("selected_genre", genre.tag).apply() },
+                                        onClick = { selectedGenre = genre.tag; prefs.edit { putString("selected_genre", genre.tag) } },
                                         label = { Text(genre.label) }
                                     )
                                 }
@@ -552,7 +554,7 @@ private fun FreeRadioApp(context: Context) {
                     "music" -> LocalMusicScreen(context, controller, language)
                     else -> SettingsScreen(context, language) { newLanguage ->
                         language = newLanguage
-                        prefs.edit().putString("language", newLanguage).apply()
+                        prefs.edit { putString("language", newLanguage) }
                     }
                 }
 
@@ -572,7 +574,7 @@ private fun FreeRadioApp(context: Context) {
                             RadioStationStore.saveCustomStations(context, customStations)
                             knownStations = RadioStationStore.readStationsByIds(context, favorites)
                             showMine = true
-                            prefs.edit().putBoolean("show_my_stations", true).apply()
+                            prefs.edit { putBoolean("show_my_stations", true) }
                             showAddDialog = false
                         }
                     )
@@ -588,7 +590,7 @@ private fun FreeRadioApp(context: Context) {
                         onSelect = {
                             selectedCountry = it
                             selectedCountryCode = it?.code.orEmpty()
-                            prefs.edit().putString("selected_country_code", selectedCountryCode).apply()
+                            prefs.edit { putString("selected_country_code", selectedCountryCode) }
                             countryDialogOpen = false
                             countrySearch = ""
                         },
@@ -648,7 +650,7 @@ private fun mediaItem(station: Station): MediaItem =
                 .setTitle(station.name)
                 .setDisplayTitle(station.name)
                 .setArtist(station.country.ifBlank { station.genre })
-                .setArtworkUri(Uri.parse("android.resource://com.freeradio.slim/drawable/ic_freeradio_launcher"))
+                .setArtworkUri("android.resource://com.freeradio.slim/drawable/ic_freeradio_launcher".toUri())
                 .build()
         )
         .build()
