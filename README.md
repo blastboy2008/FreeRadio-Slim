@@ -46,11 +46,17 @@ FreeRadio-Slim — Android-приложение для интернет-ради
 3. Нажмите **Run workflow** или дождитесь автоматического запуска после изменения исходников.
 4. В завершённом запуске скачайте артефакт **FreeRadio-Slim-debug-apk**.
 
-Workflow использует JDK 17, Gradle 8.9 и Android SDK 35, затем выполняет:
+Workflow использует JDK 17, Gradle 9.9.4, Android Gradle Plugin 9.6.0, Kotlin 2.5.0 и Android SDK 37. Целевая версия приложения — Android 16 (API 36), минимальная — Android 8.0 (API 26). Compose BOM, Media3, Core KTX, Activity Compose, WorkManager, OkHttp и Coroutines обновляются согласованными стабильными версиями.
+
+CI выполняет сборку APK, Android Lint и unit-тесты:
 
 ```bash
-gradle --no-daemon :app:assembleDebug
+gradle --no-daemon --warning-mode all :app:assembleDebug
+gradle --no-daemon --warning-mode all :app:lintDebug
+gradle --no-daemon --warning-mode all :app:testDebugUnitTest
 ```
+
+Dependabot еженедельно проверяет обновления Gradle-зависимостей и GitHub Actions.
 
 Готовый debug APK появляется по пути:
 
