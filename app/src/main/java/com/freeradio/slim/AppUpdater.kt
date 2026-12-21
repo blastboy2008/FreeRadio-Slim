@@ -44,7 +44,7 @@ class AppUpdater(private val context: Context) {
                 throw IOException("GitHub Releases ответил HTTP ${response.code}. Возможно, релиз ещё не опубликован.")
             }
 
-            val json = JSONObject(response.body?.string() ?: throw IOException("Пустой ответ сервера"))
+            val json = JSONObject(response.body.string())
             val update = AppUpdate(
                 versionCode = json.getLong("versionCode"),
                 versionName = json.optString("versionName", "Новая версия"),
@@ -86,7 +86,7 @@ class AppUpdater(private val context: Context) {
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Не удалось скачать APK: HTTP ${response.code}")
-            val body = response.body ?: throw IOException("Пустой APK-файл")
+            val body = response.body
             val total = body.contentLength()
             body.byteStream().use { input ->
                 partialApk.outputStream().use { output ->
