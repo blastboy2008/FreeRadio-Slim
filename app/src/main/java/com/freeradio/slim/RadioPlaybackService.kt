@@ -4,6 +4,8 @@ package com.freeradio.slim
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.SharedPreferences
+import android.media.audiofx.BassBoost
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -21,33 +23,55 @@ class RadioPlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private var standby: ExoPlayer? = null
     private var session: MediaSession? = null
-    private var tier = BufferTier.QUICK
-    private var failures = 0
+    private lateinit var preferences: SharedPreferences
+    private var bufferSeconds = 5
+    private var bassBoostPercent = 0
+    private var bassBoost: BassBoost? = null
     private var lastIcyTitle = ""
     private var activeMediaId = ""
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        when (key) {
+            "buffer_seconds" -> {
+                val newSeconds = prefs.getFloat("buffer_seconds", 5f).toInt().coerceIn(5, 60)
+                if (newSeconds != bufferSeconds) rebuildPlayer(newSeconds)
+            }
+            "bass_boost" -> {
+                bassBoostPercent = prefs.getFloat("bass_boost", 0f).toInt().coerceIn(0, 100)
+                applyBassBoost()
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
-        player = newPlayer(tier)
+        preferences = getSharedPreferences(RadioStationStore.PREFS, MODE_PRIVATE)
+        bufferSeconds = preferences.getFloat("buffer_seconds", 5f).toInt().coerceIn(5, 60)
+        bassBoostPercent = preferences.getFloat("bass_boost", 0f).toInt().coerceIn(0, 100)
+        player = newPlayer(bufferSeconds)
         val intent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         session = MediaSession.Builder(this, player).setSessionActivity(intent).build()
+        preferences.registerOnSharedPreferenceChangeListener(preferenceListener)
     }
 
-    private fun newPlayer(buffer: BufferTier): ExoPlayer {
-        val ms = buffer.seconds * 1000
+    private fun newPlayer(bufferSeconds: Int): ExoPlayer {
+        val minBufferMs = bufferSeconds.coerceIn(5, 60) * 1000
+        val maxBufferMs = (minBufferMs * 2).coerceAtMost(120_000)
         val load = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(ms, ms, ms, ms)
+            .setBufferDurationsMs(
+                minBufferMs,
+                maxBufferMs,
+                minBufferMs.coerceAtMost(1_000),
+                minBufferMs.coerceAtMost(3_000)
+            )
             .setPrioritizeTimeOverSizeThresholds(true).build()
         return ExoPlayer.Builder(this).setLoadControl(load).build().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             setHandleAudioBecomingNoisy(true)
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    failures++
-                    if (failures == 1) tier = BufferTier.STABLE
-                    if (failures >= 3) tier = BufferTier.MAXIMUM
                     val mediaId = player.currentMediaItem?.mediaId.orEmpty()
                     if (mediaId.isNotBlank()) {
                         val now = System.currentTimeMillis()
@@ -63,7 +87,7 @@ class RadioPlaybackService : MediaSessionService() {
                 }
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY) {
-                        failures = 0
+                        applyBassBoost()
                         val mediaId = player.currentMediaItem?.mediaId.orEmpty()
                         if (mediaId.isNotBlank()) {
                             val now = System.currentTimeMillis()
@@ -128,9 +152,58 @@ class RadioPlaybackService : MediaSessionService() {
         )
     }
 
+    private fun applyBassBoost() {
+        if (!::player.isInitialized) return
+        bassBoost?.release()
+        bassBoost = null
+        if (bassBoostPercent <= 0) return
+
+        val audioSessionId = player.audioSessionId
+        if (audioSessionId <= 0) return
+
+        runCatching {
+            val effect = BassBoost(0, audioSessionId)
+            if (!effect.hasControl || !effect.strengthSupported) {
+                effect.release()
+                return@runCatching
+            }
+            effect.setStrength((bassBoostPercent * 10).toShort())
+            effect.enabled = true
+            bassBoost = effect
+        }
+    }
+
+    private fun rebuildPlayer(requestedSeconds: Int) {
+        if (!::player.isInitialized) return
+        val safeSeconds = requestedSeconds.coerceIn(5, 60)
+        if (safeSeconds == bufferSeconds) return
+
+        val previous = player
+        val items = previous.mediaItems
+        val currentIndex = previous.currentMediaItemIndex
+        val shouldResume = previous.playWhenReady
+
+        bufferSeconds = safeSeconds
+        standby?.release()
+        standby = null
+        bassBoost?.release()
+        bassBoost = null
+
+        val replacement = newPlayer(bufferSeconds)
+        player = replacement
+        session?.setPlayer(replacement)
+
+        if (items.isNotEmpty()) {
+            replacement.setMediaItems(items, currentIndex.coerceIn(0, items.lastIndex), C.TIME_UNSET)
+            replacement.prepare()
+            replacement.playWhenReady = shouldResume
+        }
+        previous.release()
+    }
+
     fun prepareNext(station: Station) {
         standby?.release()
-        val next = newPlayer(tier)
+        val next = newPlayer(bufferSeconds)
         standby = next
         next.setMediaItem(MediaItem.Builder().setUri(station.url).setMediaId(station.id)
             .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(station.name).setArtist(station.country).build()).build())
@@ -150,6 +223,9 @@ class RadioPlaybackService : MediaSessionService() {
             session?.setPlayer(ready)
             player = ready
             standby = null
+            bassBoost?.release()
+            bassBoost = null
+            applyBassBoost()
             old.release()
         } else {
             standby?.release(); standby = null
@@ -161,7 +237,9 @@ class RadioPlaybackService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
     override fun onDestroy() {
+        preferences.unregisterOnSharedPreferenceChangeListener(preferenceListener)
         scope.cancel()
+        bassBoost?.release()
         standby?.release()
         session?.run { player.release(); release() }
         super.onDestroy()
