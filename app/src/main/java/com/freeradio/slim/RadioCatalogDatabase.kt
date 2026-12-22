@@ -162,10 +162,11 @@ class RadioCatalogDatabase private constructor(context: Context) :
         return result.distinctBy { it.url }
     }
 
-    /** Returns least recently checked stations from every source, including Radio Browser. */
+    /** Returns the least recently checked custom and non-Radio-Browser streams. */
     fun queryStationsForHealth(limit: Int = 2000): List<Station> {
         return readableDatabase.rawQuery(
-            "SELECT * FROM $TABLE WHERE is_removed=0 ORDER BY last_checked_at ASC, url_key ASC LIMIT ?",
+            "SELECT * FROM $TABLE WHERE is_removed=0 AND (is_custom=1 OR source NOT LIKE '%Radio Browser%') " +
+                "ORDER BY last_checked_at ASC, url_key ASC LIMIT ?",
             arrayOf(limit.coerceIn(1, 5000).toString())
         ).use { cursor ->
             buildList {
@@ -236,11 +237,14 @@ class RadioCatalogDatabase private constructor(context: Context) :
         }
     }
 
-    fun findExpiredStations(failedBefore: Long): Set<String> {
+    /** Finds Radio Browser streams whose upstream health checker has marked broken for 7 days. */
+    fun findExpiredRadioBrowserStations(failedBefore: Long): Set<String> {
         return readableDatabase.rawQuery(
             """
             SELECT station_id FROM $TABLE
             WHERE is_removed=0
+              AND is_custom=0
+              AND source LIKE '%Radio Browser%'
               AND health_working=0
               AND failed_since>0
               AND failed_since<=?
