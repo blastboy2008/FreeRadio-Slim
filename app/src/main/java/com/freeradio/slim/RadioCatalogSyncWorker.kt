@@ -40,12 +40,13 @@ object RadioCatalogSyncScheduler {
             )
         } else {
             scheduleDaily(context, constraints)
-            if (preferences.getLong("catalog_openstations_sync_epoch_ms", 0L) == 0L) {
+            if (preferences.getLong("catalog_openstations_sync_epoch_ms", 0L) == 0L ||
+                preferences.getLong("catalog_72fm_sync_epoch_ms", 0L) == 0L) {
                 val additionalCatalog = OneTimeWorkRequestBuilder<RadioCatalogSyncWorker>()
                     .setConstraints(constraints)
                     .build()
                 WorkManager.getInstance(context).enqueueUniqueWork(
-                    "freeradio-openstations-initial",
+                    "freeradio-expanded-catalog-initial",
                     ExistingWorkPolicy.KEEP,
                     additionalCatalog
                 )
@@ -112,6 +113,22 @@ class RadioCatalogSyncWorker(
                     }
                 } catch (_: Exception) {
                     // The additional source is optional; the main catalogue sync must continue.
+                }
+            }
+
+            val playlistLastSync = preferences.getLong("catalog_72fm_sync_epoch_ms", 0L)
+            val playlistNow = System.currentTimeMillis()
+            if (playlistLastSync == 0L || playlistNow - playlistLastSync >= 7L * 24L * 60L * 60L * 1000L) {
+                try {
+                    val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
+                    val playlistStations = repository.load72FmGenreCatalog().filterNot { it.id in removedIds }
+                    database.upsertStations(playlistStations)
+                    preferences.edit {
+                        putLong("catalog_72fm_sync_epoch_ms", playlistNow)
+                        putInt("catalog_72fm_station_count", playlistStations.size)
+                    }
+                } catch (_: Exception) {
+                    // The curated genre lists are optional; preserve the main catalogue sync.
                 }
             }
 
