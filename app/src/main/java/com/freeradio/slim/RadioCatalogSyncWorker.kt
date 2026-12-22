@@ -40,6 +40,16 @@ object RadioCatalogSyncScheduler {
             )
         } else {
             scheduleDaily(context, constraints)
+            if (preferences.getLong("catalog_openstations_sync_epoch_ms", 0L) == 0L) {
+                val additionalCatalog = OneTimeWorkRequestBuilder<RadioCatalogSyncWorker>()
+                    .setConstraints(constraints)
+                    .build()
+                WorkManager.getInstance(context).enqueueUniqueWork(
+                    "freeradio-openstations-initial",
+                    ExistingWorkPolicy.KEEP,
+                    additionalCatalog
+                )
+            }
         }
     }
 
