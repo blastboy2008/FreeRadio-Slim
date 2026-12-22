@@ -173,7 +173,7 @@ class RadioPlaybackService : MediaSessionService() {
         val manager = connectivityManager ?: getSystemService(ConnectivityManager::class.java)
         val network = manager?.activeNetwork ?: return false
         return manager.getNetworkCapabilities(network)
-            ?.hasTransport(ConnectivityManager.TRANSPORT_WIFI) == true
+            ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
     }
 
     private fun applyStreamQuality(target: ExoPlayer) {
