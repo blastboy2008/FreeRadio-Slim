@@ -69,6 +69,18 @@ class RadioCatalogDatabase private constructor(context: Context) :
                 val key = normalizeUrl(url)
                 val existing = findByUrl(db, key)
                 val chosen = merge(existing, incoming.copy(url = url))
+                val upstreamReportsBroken = incoming.lastCheckOk == false
+                val alreadyFailed = existing?.working == false
+                val firstFailureAt = when {
+                    alreadyFailed -> existing?.failedSince ?: 0L
+                    upstreamReportsBroken -> System.currentTimeMillis()
+                    else -> 0L
+                }
+                val healthCheckedAt = when {
+                    alreadyFailed -> existing?.lastCheckedAt ?: 0L
+                    upstreamReportsBroken -> firstFailureAt
+                    else -> existing?.lastCheckedAt ?: 0L
+                }
                 val values = ContentValues().apply {
                     put("url_key", key)
                     put("url", chosen.url)
@@ -84,9 +96,9 @@ class RadioCatalogDatabase private constructor(context: Context) :
                     put("is_custom", if (chosen.isCustom) 1 else 0)
                     put("change_uuid", chosen.changeUuid)
                     put("last_change_time", chosen.lastChangeTime)
-                    put("health_working", existing?.let { old -> if (old.working) 1 else 0 } ?: 1)
-                    put("failed_since", existing?.failedSince ?: 0L)
-                    put("last_checked_at", existing?.lastCheckedAt ?: 0L)
+                    put("health_working", if (alreadyFailed || upstreamReportsBroken) 0 else 1)
+                    put("failed_since", firstFailureAt)
+                    put("last_checked_at", healthCheckedAt)
                     put("is_removed", 0)
                 }
                 db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE)
@@ -102,7 +114,8 @@ class RadioCatalogDatabase private constructor(context: Context) :
         limit: Int = 100
     ): List<Station> {
         val (where, args) = buildFilter(countryCode, genreTag, search)
-        val sql = "SELECT * FROM $TABLE WHERE is_removed=0$where ORDER BY name COLLATE NOCASE LIMIT ? OFFSET ?"
+        val sql = "SELECT * FROM $TABLE WHERE is_removed=0$where " +
+            "ORDER BY CASE WHEN health_working=0 THEN 1 ELSE 0 END, name COLLATE NOCASE LIMIT ? OFFSET ?"
         val selectionArgs = args + listOf(limit.coerceIn(1, 1000).toString(), offset.coerceAtLeast(0).toString())
         return readableDatabase.rawQuery(sql, selectionArgs.toTypedArray()).use { cursor ->
             buildList {
@@ -149,10 +162,25 @@ class RadioCatalogDatabase private constructor(context: Context) :
         return result.distinctBy { it.url }
     }
 
-    fun queryStationsForHealth(limit: Int = 300): List<Station> {
+    /** Returns least recently checked stations from every source, including Radio Browser. */
+    fun queryStationsForHealth(limit: Int = 2000): List<Station> {
         return readableDatabase.rawQuery(
-            "SELECT * FROM $TABLE WHERE is_removed=0 AND (is_custom=1 OR source NOT LIKE '%Radio Browser%') ORDER BY last_checked_at ASC LIMIT ?",
-            arrayOf(limit.coerceIn(1, 3000).toString())
+            "SELECT * FROM $TABLE WHERE is_removed=0 ORDER BY last_checked_at ASC, url_key ASC LIMIT ?",
+            arrayOf(limit.coerceIn(1, 5000).toString())
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(cursor.toStation())
+            }
+        }
+    }
+
+    /** Returns a random queue of stations known to be working, optionally restricted to one genre. */
+    fun queryRandomWorkingStations(genreTag: String? = null, limit: Int = 250): List<Station> {
+        val (where, args) = buildFilter(null, genreTag, "")
+        val sql = "SELECT * FROM $TABLE WHERE is_removed=0 AND health_working=1 AND is_custom=0$where ORDER BY RANDOM() LIMIT ?"
+        return readableDatabase.rawQuery(
+            sql,
+            (args + limit.coerceIn(1, 500).toString()).toTypedArray()
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) add(cursor.toStation())
@@ -208,13 +236,11 @@ class RadioCatalogDatabase private constructor(context: Context) :
         }
     }
 
-    fun findExpiredRadioBrowserStations(failedBefore: Long): Set<String> {
+    fun findExpiredStations(failedBefore: Long): Set<String> {
         return readableDatabase.rawQuery(
             """
             SELECT station_id FROM $TABLE
             WHERE is_removed=0
-              AND is_custom=0
-              AND source LIKE '%Radio Browser%'
               AND health_working=0
               AND failed_since>0
               AND failed_since<=?
