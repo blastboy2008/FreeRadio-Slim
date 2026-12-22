@@ -331,6 +331,40 @@ private fun FreeRadioApp(context: Context) {
         }
     }
 
+    fun playRandomRadio() {
+        status = tr(language, "random_searching")
+        executor.execute {
+            try {
+                val database = RadioCatalogDatabase.get(context)
+                val candidates = database.queryRandomWorkingStations(null, 500)
+                val selectedTag = selectedGenre.takeIf { it.isNotBlank() }
+                    ?: candidates.flatMap { station ->
+                        station.genreTags + station.genre
+                    }.map { it.trim().lowercase() }
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .randomOrNull()
+                val queue = if (selectedTag.isNullOrBlank()) candidates
+                    else database.queryRandomWorkingStations(selectedTag, 250)
+
+                scope.launch {
+                    if (queue.isEmpty()) {
+                        status = tr(language, "random_no_stations")
+                    } else {
+                        playStationFromList(queue.first(), queue)
+                        val genreLabel = selectedTag?.let { tag ->
+                            genres.firstOrNull { it.tag.equals(tag, true) }?.label
+                                ?: tag.replace('-', ' ').replaceFirstChar { it.uppercase() }
+                        } ?: tr(language, "all_genres")
+                        status = tr(language, "random_playing", "genre" to genreLabel)
+                    }
+                }
+            } catch (error: Exception) {
+                scope.launch { status = tr(language, "catalog_error", "error" to (error.message ?: "")) }
+            }
+        }
+    }
+
 
     LaunchedEffect(language) {
         val locale = language
@@ -389,6 +423,13 @@ private fun FreeRadioApp(context: Context) {
             secondary = Color(0xFF77B9C9),
             onBackground = Color(0xFFE9EAF0),
             onSurface = Color(0xFFE9EAF0)
+        ),
+        shapes = Shapes(
+            extraSmall = RoundedCornerShape(8.dp),
+            small = RoundedCornerShape(12.dp),
+            medium = RoundedCornerShape(16.dp),
+            large = RoundedCornerShape(20.dp),
+            extraLarge = RoundedCornerShape(24.dp)
         )
     ) {
         Scaffold(
@@ -413,10 +454,10 @@ private fun FreeRadioApp(context: Context) {
             }
         ) { padding ->
             Column(
-                Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)
+                Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 12.dp),
+                    Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -435,15 +476,28 @@ private fun FreeRadioApp(context: Context) {
 
                 when (tab) {
                     "radio" -> {
-                        OutlinedTextField(
-                            value = search,
-                            onValueChange = { search = it; prefs.edit { putString("station_search", it) } },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text(tr(language, "search")) },
-                            leadingIcon = { Icon(Icons.Default.Search, null) },
-                            singleLine = true
-                        )
-                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = search,
+                                onValueChange = { search = it; prefs.edit { putString("station_search", it) } },
+                                modifier = Modifier.weight(1f),
+                                placeholder = { Text(tr(language, "search")) },
+                                leadingIcon = { Icon(Icons.Default.Search, null) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp)
+                            )
+                            FilledTonalIconButton(
+                                onClick = { playRandomRadio() },
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Icon(Icons.Default.Shuffle, tr(language, "random_radio"))
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
 
                         Row(
                             Modifier.fillMaxWidth(),
@@ -670,8 +724,14 @@ private fun StationList(
     isLoadingMore: Boolean = false,
     loadMoreLabel: String = ""
 ) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        items(stations, key = { it.url }) { station ->
+    val orderedStations = remember(stations, health) {
+        stations.sortedWith(
+            compareBy<Station> { health[it.id]?.working == false }
+                .thenBy { it.name.lowercase() }
+        )
+    }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        items(orderedStations, key = { it.url }) { station ->
             val isOffline = health[station.id]?.working == false
             val failedSince = health[station.id]?.failedSince ?: 0L
             val failedDays = if (failedSince > 0L) {
@@ -685,7 +745,7 @@ private fun StationList(
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().clickable { onPlay(station) }
             ) {
-                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         Icons.Default.Radio,
                         null,
@@ -948,6 +1008,9 @@ private fun SettingsScreen(
             trackRange = 0f..100f
         )
     }
+    var mobileQualityMode by remember {
+        mutableStateOf(settingsPrefs.getString("mobile_stream_quality", "balanced") ?: "balanced")
+    }
     var updateMessage by remember { mutableStateOf(tr(language, "updates")) }
     var updateInfo by remember { mutableStateOf<AppUpdate?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -959,11 +1022,12 @@ private fun SettingsScreen(
         val saved = settingsPrefs.edit()
             .putFloat("buffer_seconds", bufferSliderState.value)
             .putFloat("bass_boost", bassSliderState.value)
+            .putString("mobile_stream_quality", mobileQualityMode)
             .commit()
         settingsSaveMessage = tr(language, if (saved) "settings_saved" else "settings_save_error")
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(tr(language, "language"), style = MaterialTheme.typography.titleLarge)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
@@ -994,6 +1058,26 @@ private fun SettingsScreen(
         )
         Text(tr(language, "eq_note"), color = AppMuted)
         Text(tr(language, "buffer_note"), color = AppMuted)
+        Text(tr(language, "mobile_quality"), style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = mobileQualityMode == "balanced",
+                onClick = {
+                    mobileQualityMode = "balanced"
+                    persistSoundSettings()
+                },
+                label = { Text(tr(language, "mobile_quality_balanced")) }
+            )
+            FilterChip(
+                selected = mobileQualityMode == "best",
+                onClick = {
+                    mobileQualityMode = "best"
+                    persistSoundSettings()
+                },
+                label = { Text(tr(language, "mobile_quality_best")) }
+            )
+        }
+        Text(tr(language, "mobile_quality_note"), color = AppMuted, style = MaterialTheme.typography.bodySmall)
         if (settingsSaveMessage.isNotBlank()) {
             Text(settingsSaveMessage, color = AppMuted, style = MaterialTheme.typography.bodySmall)
         }
