@@ -37,10 +37,8 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Gradle 9.9.4
+      - name: Set up Gradle from Wrapper
         uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: "9.9.4"
 
       - name: Install official Android CLI
         shell: bash
@@ -77,7 +75,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle --no-daemon --warning-mode all :app:assembleRelease :app:lintRelease
+        run: ./gradlew --no-daemon --warning-mode all :app:assembleRelease :app:lintRelease
 
       - name: Verify signature and prepare update manifest
         id: release_info

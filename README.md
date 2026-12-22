@@ -39,6 +39,16 @@ FreeRadio-Slim — Android-приложение для интернет-ради
 
 **Важно:** WorkManager не гарантирует запуск ровно через 24 часа. Android может отложить задачу из-за энергосбережения, Doze или отсутствия сети. Поэтому удаление происходит только после того, как приложение действительно наблюдало непрерывный сбой в течение семи дней, а не просто потому, что устройство неделю было выключено или без интернета.
 
+## Локальная сборка
+
+Gradle Wrapper уже включён в репозиторий. Устанавливать Gradle вручную не требуется; нужен JDK 17 и Android SDK 37.2.
+
+- Linux/macOS: `./gradlew :app:assembleDebug`
+- Windows: `gradlew.bat :app:assembleDebug`
+- Проверки: `./gradlew :app:lintDebug :app:testDebugUnitTest`
+
+Wrapper автоматически скачивает Gradle 9.9.4 и проверяет SHA-256 дистрибутива перед использованием.
+
 ## Сборка APK через GitHub Actions
 
 1. Откройте вкладку [Actions](https://github.com/blastboy2008/FreeRadio-Slim/actions).

@@ -34,10 +34,9 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle 9.9.4
+      - name: Set up Gradle from Wrapper
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '9.9.4'
           cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       - name: Show build tool versions
@@ -67,13 +66,13 @@ jobs:
           "$ANDROID_CLI_PATH" --sdk="$SDK_ROOT" sdk install platforms/android-37.2 build-tools/37.0.0 platform-tools
 
       - name: Build debug APK
-        run: gradle --no-daemon --warning-mode all :app:assembleDebug
+        run: ./gradlew --no-daemon --warning-mode all :app:assembleDebug
 
       - name: Run Android lint
-        run: gradle --no-daemon --warning-mode all :app:lintDebug
+        run: ./gradlew --no-daemon --warning-mode all :app:lintDebug
 
       - name: Run unit tests
-        run: gradle --no-daemon --warning-mode all :app:testDebugUnitTest
+        run: ./gradlew --no-daemon --warning-mode all :app:testDebugUnitTest
 
       - name: Upload APK
         uses: actions/upload-artifact@v7
