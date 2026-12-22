@@ -72,7 +72,15 @@ private val russianStrings = mapOf(
     "unknown_artist" to "Неизвестный исполнитель",
     "load_more" to "Загрузить ещё",
     "catalog_loading_background" to "Каталог загружается в фоне. Станции появятся здесь автоматически.",
-    "tracks_min_duration" to "Показываются только аудиозаписи длительностью от 60 секунд."
+    "tracks_min_duration" to "Показываются только аудиозаписи длительностью от 60 секунд.",
+    "random_radio" to "Случайное радио",
+    "random_searching" to "Подбираем станцию…",
+    "random_playing" to "Случайный жанр: {genre}",
+    "random_no_stations" to "Не нашлось доступных станций.",
+    "mobile_quality" to "Качество потока",
+    "mobile_quality_balanced" to "Экономия трафика",
+    "mobile_quality_best" to "Лучшее качество",
+    "mobile_quality_note" to "На Wi-Fi — максимум. На мобильной сети — до 128 кбит/с, если поток поддерживает выбор качества; иначе используется доступный поток."
 )
 
 private val englishStrings = mapOf(
@@ -147,7 +155,15 @@ private val englishStrings = mapOf(
     "unknown_artist" to "Unknown artist",
     "load_more" to "Load more",
     "catalog_loading_background" to "The catalogue is loading in the background. Stations will appear here automatically.",
-    "tracks_min_duration" to "Only audio files that are at least 60 seconds long are shown."
+    "tracks_min_duration" to "Only audio files that are at least 60 seconds long are shown.",
+    "random_radio" to "Random radio",
+    "random_searching" to "Finding a station…",
+    "random_playing" to "Random genre: {genre}",
+    "random_no_stations" to "No available stations were found.",
+    "mobile_quality" to "Stream quality",
+    "mobile_quality_balanced" to "Save mobile data",
+    "mobile_quality_best" to "Best available",
+    "mobile_quality_note" to "Wi-Fi uses the highest available quality. Mobile data is limited to 128 kbps when the stream supports adaptive quality; otherwise its available quality is used."
 )
 
 fun tr(language: String, key: String, vararg values: Pair<String, String>): String {
