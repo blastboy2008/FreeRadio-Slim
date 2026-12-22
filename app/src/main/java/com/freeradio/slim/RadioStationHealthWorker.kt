@@ -182,36 +182,36 @@ object RadioStationStore {
 }
 
 object RadioHealthScheduler {
-    private const val UNIQUE_PERIODIC_NAME = "radio-station-health-daily"
-    private const val UNIQUE_INITIAL_NAME = "radio-station-health-initial"
+    private const val UNIQUE_PERIODIC_NAME = "radio-station-health-6h-v2"
+    private const val UNIQUE_INITIAL_NAME = "radio-station-health-initial-v2"
 
     fun schedule(context: Context) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
-
+        val workManager = WorkManager.getInstance(context)
         val preferences = context.getSharedPreferences(RadioStationStore.PREFS, Context.MODE_PRIVATE)
-        if (!preferences.getBoolean("radio-health-initial-scheduled", false)) {
+
+        // Retire the previous daily worker: it did not check every catalogue source.
+        workManager.cancelUniqueWork("radio-station-health-daily")
+
+        if (!preferences.getBoolean("radio-health-v2-initial-scheduled", false)) {
             val initial = OneTimeWorkRequestBuilder<RadioStationHealthWorker>()
                 .setConstraints(constraints)
                 .addTag(UNIQUE_PERIODIC_NAME)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                UNIQUE_INITIAL_NAME,
-                ExistingWorkPolicy.KEEP,
-                initial
-            )
-            preferences.edit { putBoolean("radio-health-initial-scheduled", true) }
+            workManager.enqueueUniqueWork(UNIQUE_INITIAL_NAME, ExistingWorkPolicy.KEEP, initial)
+            preferences.edit { putBoolean("radio-health-v2-initial-scheduled", true) }
         }
 
-        val daily = PeriodicWorkRequestBuilder<RadioStationHealthWorker>(24, TimeUnit.HOURS)
+        val periodic = PeriodicWorkRequestBuilder<RadioStationHealthWorker>(6, TimeUnit.HOURS)
             .setConstraints(constraints)
             .addTag(UNIQUE_PERIODIC_NAME)
             .build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+        workManager.enqueueUniquePeriodicWork(
             UNIQUE_PERIODIC_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
-            daily
+            ExistingPeriodicWorkPolicy.UPDATE,
+            periodic
         )
     }
 }
@@ -222,59 +222,46 @@ class RadioStationHealthWorker(
 ) : CoroutineWorker(appContext, params) {
 
     private val probeClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
-        .callTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(3, TimeUnit.SECONDS)
+        .callTimeout(6, TimeUnit.SECONDS)
         .build()
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
             val currentTime = System.currentTimeMillis()
-            val brokenIds = RadioBrowserRepository().loadBrokenStationUuids()
-            val database = RadioCatalogDatabase.get(applicationContext)
-            database.updateRadioBrowserHealth(brokenIds, currentTime)
-            val expiredRadioBrowser = database.findExpiredRadioBrowserStations(
-                currentTime - 7L * 24L * 60L * 60L * 1000L
-            )
-
-            val dueStations = RadioStationStore.readStationsForHealth(applicationContext, limit = 1000)
-            if (dueStations.isEmpty()) {
-                RadioStationStore.removeStations(applicationContext, expiredRadioBrowser)
-                return@withContext Result.success()
-            }
-
+            // Rotate through every catalogue entry, not only the non-Radio-Browser sources.
+            val dueStations = RadioStationStore.readStationsForHealth(applicationContext, limit = 2000)
             val dueIds = dueStations.map { it.id }.toSet()
-            val previousHealth = RadioStationStore.readHealth(applicationContext, dueIds).toMutableMap()
+            val healthUpdates = RadioStationStore.readHealth(applicationContext, dueIds).toMutableMap()
             val probeResults = probeStations(dueStations)
 
+            val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
             val expired = mutableSetOf<String>()
+
             dueStations.forEach { station ->
                 val working = probeResults[station.id] ?: return@forEach
-                val old = previousHealth[station.id]
+                val previous = healthUpdates[station.id]
                 if (working) {
-                    previousHealth[station.id] = StationHealth(
+                    healthUpdates[station.id] = StationHealth(
                         working = true,
                         failedSince = 0L,
                         lastCheckedAt = currentTime
                     )
                 } else {
-                    // Keep the first observed failure time; a later successful probe clears it.
-                    val failedSince = old?.failedSince?.takeIf { it > 0L } ?: currentTime
-                    val state = StationHealth(
+                    // Keep the date of the first consecutive failure; a retry must not reset it.
+                    val failedSince = previous?.failedSince?.takeIf { it > 0L } ?: currentTime
+                    healthUpdates[station.id] = StationHealth(
                         working = false,
                         failedSince = failedSince,
                         lastCheckedAt = currentTime
                     )
-                    if (currentTime - failedSince >= 7L * 24L * 60L * 60L * 1000L) {
-                        expired += station.id
-                    } else {
-                        previousHealth[station.id] = state
-                    }
+                    if (currentTime - failedSince >= sevenDaysMs) expired += station.id
                 }
             }
 
-            RadioStationStore.saveHealth(applicationContext, previousHealth)
-            RadioStationStore.removeStations(applicationContext, expired + expiredRadioBrowser)
+            RadioStationStore.saveHealth(applicationContext, healthUpdates)
+            RadioStationStore.removeStations(applicationContext, expired)
             Result.success()
         } catch (_: Exception) {
             Result.retry()
@@ -282,7 +269,7 @@ class RadioStationHealthWorker(
     }
 
     private suspend fun probeStations(stations: List<Station>): Map<String, Boolean> = coroutineScope {
-        val semaphore = Semaphore(40)
+        val semaphore = Semaphore(80)
         stations.map { station ->
             async(Dispatchers.IO) {
                 semaphore.withPermit {
