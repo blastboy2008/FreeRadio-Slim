@@ -30,8 +30,8 @@ class RadioBrowserRepository {
     @Volatile private var playlistIndexCache: List<PlaylistEntry>? = null
 
     /**
-     * Loads a page of the complete currently-working Radio Browser catalogue.
-     * Radio Browser supports offset/limit paging and hidebroken=true.
+     * Loads a page of the complete Radio Browser catalogue, including stations
+     * whose latest upstream health check reported a failure.
      */
     fun loadInitialStationsPage(offset: Int, limit: Int = 5000): List<Station> {
         val safeLimit = limit.coerceIn(1, 5000)
@@ -134,7 +134,7 @@ class RadioBrowserRepository {
                     try {
                         parseM3u(
                             text = fetchText(entry.url),
-                            source = "72FM · Radio Browser",
+                            source = "72FM",
                             countryCode = null,
                             countryName = "",
                             groupIsGenre = true
@@ -144,10 +144,10 @@ class RadioBrowserRepository {
                                 .filter { it.isNotBlank() }
                                 .distinct()
                             station.copy(
-                                id = "72fm:${station.id}",
+                                id = station.id,
                                 genre = station.genre.ifBlank { playlistGenre },
                                 genreTags = tags,
-                                source = "72FM · Radio Browser"
+                                source = "72FM"
                             )
                         }
                     } catch (_: Exception) {
