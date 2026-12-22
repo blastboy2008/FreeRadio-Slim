@@ -100,3 +100,11 @@ app/build/outputs/apk/debug/app-debug.apk
 - [IPRD radio directory](https://github.com/iprd-org/iprd) — первоначальный снимок M3U и списки стран.
 - [72FM radio playlists](https://github.com/AlonDrilich/radio-playlists) — список жанров и страновых плейлистов.
 - [Android WorkManager](https://developer.android.com/reference/androidx/work/PeriodicWorkRequest) — фоновые задачи.
+
+
+## Radio catalogue sources
+
+- [Radio Browser](https://www.radio-browser.info/) — community-maintained public radio directory.
+- [IPRD](https://github.com/iprd-org/iprd) — international public radio directory (MIT).
+- [72FM playlists](https://github.com/AlonDrilich/radio-playlists) — country, genre and top-station playlists.
+- [OpenStations by niftyopen](https://github.com/niftyopen/OpenStations) — additional curated station list. Entries marked restricted by its maintainers are skipped; attribution is retained under CC BY 4.0.
