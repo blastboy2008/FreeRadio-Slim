@@ -89,6 +89,22 @@ class RadioCatalogSyncWorker(
         val pageSize = 5000
 
         try {
+            val openStationsLastSync = preferences.getLong("catalog_openstations_sync_epoch_ms", 0L)
+            val openStationsNow = System.currentTimeMillis()
+            if (openStationsLastSync == 0L || openStationsNow - openStationsLastSync >= 7L * 24L * 60L * 60L * 1000L) {
+                try {
+                    val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
+                    val openStations = repository.loadOpenStationsCatalog().filterNot { it.id in removedIds }
+                    database.upsertStations(openStations)
+                    preferences.edit {
+                        putLong("catalog_openstations_sync_epoch_ms", openStationsNow)
+                        putInt("catalog_openstations_station_count", openStations.size)
+                    }
+                } catch (_: Exception) {
+                    // The additional source is optional; the main catalogue sync must continue.
+                }
+            }
+
             val initialComplete = preferences.getBoolean("catalog_initial_complete", false)
             if (!initialComplete) {
                 var cursor = preferences.getString("catalog_last_change_uuid", null)
