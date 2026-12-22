@@ -230,13 +230,25 @@ class RadioStationHealthWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
             val currentTime = System.currentTimeMillis()
-            // Rotate through every catalogue entry, not only the non-Radio-Browser sources.
+            val database = RadioCatalogDatabase.get(applicationContext)
+            val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
+
+            // Radio Browser's public health endpoint checks its full directory; apply its
+            // broken-station snapshot to every matching local Radio Browser / 72FM record.
+            val brokenRadioBrowserIds = RadioBrowserRepository().loadBrokenStationUuids()
+            database.updateRadioBrowserHealth(brokenRadioBrowserIds, currentTime)
+            val expiredRadioBrowser = database.findExpiredRadioBrowserStations(currentTime - sevenDaysMs)
+
+            // Directly probe custom streams, IPRD and OpenStations in rotating batches.
             val dueStations = RadioStationStore.readStationsForHealth(applicationContext, limit = 2000)
+            if (dueStations.isEmpty()) {
+                RadioStationStore.removeStations(applicationContext, expiredRadioBrowser)
+                return@withContext Result.success()
+            }
+
             val dueIds = dueStations.map { it.id }.toSet()
             val healthUpdates = RadioStationStore.readHealth(applicationContext, dueIds).toMutableMap()
             val probeResults = probeStations(dueStations)
-
-            val sevenDaysMs = 7L * 24L * 60L * 60L * 1000L
             val expired = mutableSetOf<String>()
 
             dueStations.forEach { station ->
@@ -261,7 +273,7 @@ class RadioStationHealthWorker(
             }
 
             RadioStationStore.saveHealth(applicationContext, healthUpdates)
-            RadioStationStore.removeStations(applicationContext, expired)
+            RadioStationStore.removeStations(applicationContext, expired + expiredRadioBrowser)
             Result.success()
         } catch (_: Exception) {
             Result.retry()
