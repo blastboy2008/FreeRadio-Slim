@@ -2,6 +2,7 @@ package com.freeradio.slim
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.content.SharedPreferences
 import android.media.audiofx.BassBoost
 import androidx.media3.common.AudioAttributes
@@ -28,7 +29,17 @@ class RadioPlaybackService : MediaSessionService() {
     private var bassBoost: BassBoost? = null
     private var lastIcyTitle = ""
     private var activeMediaId = ""
+    private val failedInQueue = mutableSetOf<String>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var connectivityManager: ConnectivityManager? = null
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) = refreshNetworkQuality()
+        override fun onLost(network: android.net.Network) = refreshNetworkQuality()
+        override fun onCapabilitiesChanged(
+            network: android.net.Network,
+            networkCapabilities: android.net.NetworkCapabilities
+        ) = refreshNetworkQuality()
+    }
 
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
         when (key) {
@@ -39,6 +50,10 @@ class RadioPlaybackService : MediaSessionService() {
             "bass_boost" -> {
                 bassBoostPercent = prefs.getFloat("bass_boost", 0f).toInt().coerceIn(0, 100)
                 applyBassBoost()
+            }
+            "mobile_stream_quality" -> {
+                if (::player.isInitialized) applyStreamQuality(player)
+                standby?.let(::applyStreamQuality)
             }
         }
     }
@@ -53,6 +68,8 @@ class RadioPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         session = MediaSession.Builder(this, player).setSessionActivity(intent).build()
         preferences.registerOnSharedPreferenceChangeListener(preferenceListener)
+        connectivityManager = getSystemService(ConnectivityManager::class.java)
+        runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
     }
 
     private fun newPlayer(bufferSeconds: Int): ExoPlayer {
@@ -66,60 +83,132 @@ class RadioPlaybackService : MediaSessionService() {
                 minBufferMs.coerceAtMost(3_000)
             )
             .setPrioritizeTimeOverSizeThresholds(true).build()
-        return ExoPlayer.Builder(this).setLoadControl(load).build().apply {
-            setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
-            setHandleAudioBecomingNoisy(true)
-            addListener(object : Player.Listener {
-                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    val mediaId = player.currentMediaItem?.mediaId.orEmpty()
+        val createdPlayer = ExoPlayer.Builder(this).setLoadControl(load).build()
+        applyStreamQuality(createdPlayer)
+        createdPlayer.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build(),
+            true
+        )
+        createdPlayer.setHandleAudioBecomingNoisy(true)
+        createdPlayer.addListener(object : Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (!::player.isInitialized || createdPlayer !== player) return
+                val mediaId = createdPlayer.currentMediaItem?.mediaId.orEmpty()
+                if (mediaId.isBlank()) return
+
+                failedInQueue += mediaId
+                val now = System.currentTimeMillis()
+                scope.launch(Dispatchers.IO) {
+                    val previous = RadioStationStore.readHealth(this@RadioPlaybackService, setOf(mediaId))[mediaId]
+                    val failedSince = previous?.failedSince?.takeIf { it > 0L } ?: now
+                    RadioStationStore.saveHealth(
+                        this@RadioPlaybackService,
+                        mapOf(mediaId to StationHealth(false, failedSince, now))
+                    )
+                }
+                scope.launch {
+                    delay(250)
+                    advancePastFailedStation(createdPlayer, mediaId)
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (!::player.isInitialized || createdPlayer !== player) return
+                if (playbackState == Player.STATE_READY) {
+                    applyBassBoost()
+                    applyStreamQuality(createdPlayer)
+                    val mediaId = createdPlayer.currentMediaItem?.mediaId.orEmpty()
                     if (mediaId.isNotBlank()) {
                         val now = System.currentTimeMillis()
                         scope.launch(Dispatchers.IO) {
-                            val previous = RadioStationStore.readHealth(this@RadioPlaybackService, setOf(mediaId))[mediaId]
-                            val failedSince = previous?.failedSince?.takeIf { it > 0L } ?: now
                             RadioStationStore.saveHealth(
                                 this@RadioPlaybackService,
-                                mapOf(mediaId to StationHealth(false, failedSince, now))
+                                mapOf(mediaId to StationHealth(true, 0L, now))
                             )
                         }
                     }
                 }
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_READY) {
-                        applyBassBoost()
-                        val mediaId = player.currentMediaItem?.mediaId.orEmpty()
-                        if (mediaId.isNotBlank()) {
-                            val now = System.currentTimeMillis()
-                            scope.launch(Dispatchers.IO) {
-                                RadioStationStore.saveHealth(
-                                    this@RadioPlaybackService,
-                                    mapOf(mediaId to StationHealth(true, 0L, now))
-                                )
-                            }
-                        }
-                    }
-                }
+            }
 
-                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                    val nextId = mediaItem?.mediaId.orEmpty()
-                    if (nextId != activeMediaId) {
-                        activeMediaId = nextId
-                        lastIcyTitle = ""
-                    }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (!::player.isInitialized || createdPlayer !== player) return
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    failedInQueue.clear()
                 }
+                val nextId = mediaItem?.mediaId.orEmpty()
+                if (nextId != activeMediaId) {
+                    activeMediaId = nextId
+                    lastIcyTitle = ""
+                }
+                applyStreamQuality(createdPlayer)
+            }
 
-                override fun onMetadata(metadata: Metadata) {
-                    val entries = (0 until metadata.length()).map { metadata[it] }
-                    val icyTitle = entries.filterIsInstance<IcyInfo>()
-                        .lastOrNull()?.title?.trim().orEmpty()
-                    val id3Frames = entries.filterIsInstance<TextInformationFrame>()
-                    val id3Title = id3Frames.lastOrNull { it.id == "TIT2" }?.values?.firstOrNull()?.trim().orEmpty()
-                    val id3Artist = id3Frames.lastOrNull { it.id == "TPE1" }?.values?.firstOrNull()?.trim()
-                    val rawTitle = icyTitle.ifBlank { id3Title }
-                    if (rawTitle.isBlank() || rawTitle == lastIcyTitle) return
-                    updateNowPlayingMetadata(rawTitle, id3Artist)
-                }
-            })
+            override fun onMetadata(metadata: Metadata) {
+                if (!::player.isInitialized || createdPlayer !== player) return
+                val entries = (0 until metadata.length()).map { metadata[it] }
+                val icyTitle = entries.filterIsInstance<IcyInfo>()
+                    .lastOrNull()?.title?.trim().orEmpty()
+                val id3Frames = entries.filterIsInstance<TextInformationFrame>()
+                val id3Title = id3Frames.lastOrNull { it.id == "TIT2" }?.values?.firstOrNull()?.trim().orEmpty()
+                val id3Artist = id3Frames.lastOrNull { it.id == "TPE1" }?.values?.firstOrNull()?.trim()
+                val rawTitle = icyTitle.ifBlank { id3Title }
+                if (rawTitle.isBlank() || rawTitle == lastIcyTitle) return
+                updateNowPlayingMetadata(rawTitle, id3Artist)
+            }
+        })
+        return createdPlayer
+    }
+
+    private fun refreshNetworkQuality() {
+        scope.launch {
+            if (::player.isInitialized) applyStreamQuality(player)
+            standby?.let(::applyStreamQuality)
+        }
+    }
+
+    private fun isWifiConnected(): Boolean {
+        val manager = connectivityManager ?: getSystemService(ConnectivityManager::class.java)
+        val network = manager?.activeNetwork ?: return false
+        return manager.getNetworkCapabilities(network)
+            ?.hasTransport(ConnectivityManager.TRANSPORT_WIFI) == true
+    }
+
+    private fun applyStreamQuality(target: ExoPlayer) {
+        if (!::preferences.isInitialized) return
+        val mode = preferences.getString("mobile_stream_quality", "balanced") ?: "balanced"
+        val capBitrate = !isWifiConnected() && mode != "best"
+        val maximumAudioBitrate = if (capBitrate) 128_000 else Int.MAX_VALUE
+        target.trackSelectionParameters = target.trackSelectionParameters
+            .buildUpon()
+            .setMaxAudioBitrate(maximumAudioBitrate)
+            .build()
+    }
+
+    private fun advancePastFailedStation(source: ExoPlayer, failedId: String) {
+        if (source !== player || source.currentMediaItem?.mediaId != failedId) return
+        val count = source.mediaItemCount
+        if (count <= 1) {
+            source.pause()
+            return
+        }
+
+        val startIndex = source.currentMediaItemIndex
+        val nextIndex = (1 until count)
+            .map { step -> (startIndex + step) % count }
+            .firstOrNull { index ->
+                val candidateId = source.getMediaItemAt(index).mediaId
+                candidateId.isBlank() || candidateId !in failedInQueue
+            }
+
+        if (nextIndex == null) {
+            source.pause()
+        } else {
+            source.seekTo(nextIndex, C.TIME_UNSET)
+            source.prepare()
+            source.play()
         }
     }
 
@@ -240,6 +329,7 @@ class RadioPlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
     override fun onDestroy() {
         preferences.unregisterOnSharedPreferenceChangeListener(preferenceListener)
+        runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
         scope.cancel()
         bassBoost?.release()
         standby?.release()
