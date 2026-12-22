@@ -6,6 +6,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 class RadioBrowserRepository {
     private data class PlaylistEntry(
@@ -114,6 +116,52 @@ class RadioBrowserRepository {
         countryName = "",
         groupIsGenre = true
     )
+
+    /**
+     * Downloads all 60 72FM genre lists plus its Top-500 playlist in parallel.
+     * The playlists mirror Radio Browser's public-domain station records.
+     */
+    fun load72FmGenreCatalog(): List<Station> {
+        val entries = loadPlaylistIndex().filter {
+            it.type == "genre" || (it.type == "top" && it.id == "top-500")
+        }
+        if (entries.isEmpty()) return emptyList()
+
+        val executor = Executors.newFixedThreadPool(8)
+        return try {
+            val futures = entries.map { entry ->
+                executor.submit(Callable {
+                    try {
+                        parseM3u(
+                            text = fetchText(entry.url),
+                            source = "72FM · Radio Browser",
+                            countryCode = null,
+                            countryName = "",
+                            groupIsGenre = true
+                        ).map { station ->
+                            val playlistGenre = entry.name.takeIf { entry.type == "genre" }.orEmpty()
+                            val tags = (station.genreTags + playlistGenre)
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                            station.copy(
+                                id = "72fm:${station.id}",
+                                genre = station.genre.ifBlank { playlistGenre },
+                                genreTags = tags,
+                                source = "72FM · Radio Browser"
+                            )
+                        }
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                })
+            }
+            futures.flatMap { future ->
+                runCatching { future.get() }.getOrDefault(emptyList())
+            }.distinctBy { it.url.trim().lowercase(Locale.ROOT) }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
 
     /**
      * Imports OpenStations. Entries explicitly flagged restricted by the maintainers are skipped.
