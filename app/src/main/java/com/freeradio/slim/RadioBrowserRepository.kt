@@ -33,7 +33,7 @@ class RadioBrowserRepository {
      */
     fun loadInitialStationsPage(offset: Int, limit: Int = 5000): List<Station> {
         val safeLimit = limit.coerceIn(1, 5000)
-        val url = "$base/stations?limit=$safeLimit&offset=" + offset.coerceAtLeast(0) + "&hidebroken=true&order=name"
+        val url = "$base/stations?limit=$safeLimit&offset=" + offset.coerceAtLeast(0) + "&order=name"
         return parseRadioBrowserArray(fetchJsonArray(url))
     }
 
@@ -114,6 +114,47 @@ class RadioBrowserRepository {
         countryName = "",
         groupIsGenre = true
     )
+
+    /**
+     * Imports OpenStations. Entries explicitly flagged restricted by the maintainers are skipped.
+     * Source attribution is retained in each station record under CC BY 4.0.
+     */
+    fun loadOpenStationsCatalog(): List<Station> {
+        val root = JSONObject(fetchText("https://raw.githubusercontent.com/niftyopen/OpenStations/main/stations.json"))
+        val array = root.optJSONArray("stations") ?: JSONArray()
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            if (item.optBoolean("restricted", false)) return@mapNotNull null
+
+            val stream = item.optString("streamURL").trim()
+            if (!isHttpUrl(stream)) return@mapNotNull null
+
+            val countryCode = item.optString("country").uppercase(Locale.ROOT)
+                .takeIf { it.length == 2 }.orEmpty()
+            val country = countryCode.takeIf { it.isNotBlank() }?.let {
+                Locale.forLanguageTag("und-$it").getDisplayCountry(Locale.ENGLISH).ifBlank { it }
+            }.orEmpty()
+            val tags = item.optString("genre")
+                .split(',', ';', '/', '|')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+            val id = item.optString("id").ifBlank { stream.hashCode().toString() }
+
+            Station(
+                id = "openstations:$id",
+                name = item.optString("name").ifBlank { "Internet Radio" },
+                url = stream,
+                genre = tags.firstOrNull().orEmpty(),
+                country = country,
+                bitrate = item.optInt("bitrate", 0),
+                codec = item.optString("codec").uppercase(Locale.ROOT),
+                countryCode = countryCode,
+                genreTags = tags,
+                source = "OpenStations by niftyopen · CC BY 4.0"
+            )
+        }.distinctBy { it.url.trim().lowercase(Locale.ROOT) }
+    }
 
     private fun fetchJsonArray(url: String): JSONArray {
         val request = Request.Builder()
