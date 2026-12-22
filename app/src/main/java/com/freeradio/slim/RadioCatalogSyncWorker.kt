@@ -106,10 +106,12 @@ class RadioCatalogSyncWorker(
                 try {
                     val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
                     val openStations = repository.loadOpenStationsCatalog().filterNot { it.id in removedIds }
-                    database.upsertStations(openStations)
-                    preferences.edit {
-                        putLong("catalog_openstations_sync_epoch_ms", openStationsNow)
-                        putInt("catalog_openstations_station_count", openStations.size)
+                    if (openStations.isNotEmpty()) {
+                        database.upsertStations(openStations)
+                        preferences.edit {
+                            putLong("catalog_openstations_sync_epoch_ms", openStationsNow)
+                            putInt("catalog_openstations_station_count", openStations.size)
+                        }
                     }
                 } catch (_: Exception) {
                     // The additional source is optional; the main catalogue sync must continue.
@@ -122,10 +124,12 @@ class RadioCatalogSyncWorker(
                 try {
                     val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
                     val playlistStations = repository.load72FmGenreCatalog().filterNot { it.id in removedIds }
-                    database.upsertStations(playlistStations)
-                    preferences.edit {
-                        putLong("catalog_72fm_sync_epoch_ms", playlistNow)
-                        putInt("catalog_72fm_station_count", playlistStations.size)
+                    if (playlistStations.isNotEmpty()) {
+                        database.upsertStations(playlistStations)
+                        preferences.edit {
+                            putLong("catalog_72fm_sync_epoch_ms", playlistNow)
+                            putInt("catalog_72fm_station_count", playlistStations.size)
+                        }
                     }
                 } catch (_: Exception) {
                     // The curated genre lists are optional; preserve the main catalogue sync.
