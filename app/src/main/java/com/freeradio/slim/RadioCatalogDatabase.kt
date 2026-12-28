@@ -423,27 +423,27 @@ class RadioCatalogDatabase private constructor(context: Context) :
 
     private fun findByUrl(db: SQLiteDatabase, key: String): ExistingStation? {
         return db.rawQuery(
-            "SELECT station_id, name, genre, genre_tags, country, country_code, bitrate, codec, source, is_custom, change_uuid, last_change_time, health_working, failed_since, last_checked_at, is_removed FROM $TABLE WHERE url_key=? LIMIT 1",
+            "SELECT station_id, url, name, genre, genre_tags, country, country_code, bitrate, codec, source, is_custom, change_uuid, last_change_time, health_working, failed_since, last_checked_at, is_removed FROM $TABLE WHERE url_key=? LIMIT 1",
             arrayOf(key)
         ).use { cursor ->
             if (!cursor.moveToFirst()) null else ExistingStation(
                 id = cursor.getString(0),
                 url = cursor.getString(1),
                 name = cursor.getString(2),
-                genre = cursor.getString(2),
-                genreTags = decodeTags(cursor.getString(3)),
-                country = cursor.getString(4),
-                countryCode = cursor.getString(5),
-                bitrate = cursor.getInt(6),
-                codec = cursor.getString(7),
-                source = cursor.getString(8),
-                isCustom = cursor.getInt(9) == 1,
-                changeUuid = cursor.getString(10),
-                lastChangeTime = cursor.getString(11),
-                working = cursor.getInt(12) == 1,
-                failedSince = cursor.getLong(13),
-                lastCheckedAt = cursor.getLong(14),
-                isRemoved = cursor.getInt(15) == 1
+                genre = cursor.getString(3),
+                genreTags = decodeTags(cursor.getString(4)),
+                country = cursor.getString(5),
+                countryCode = cursor.getString(6),
+                bitrate = cursor.getInt(7),
+                codec = cursor.getString(8),
+                source = cursor.getString(9),
+                isCustom = cursor.getInt(10) == 1,
+                changeUuid = cursor.getString(11),
+                lastChangeTime = cursor.getString(12),
+                working = cursor.getInt(13) == 1,
+                failedSince = cursor.getLong(14),
+                lastCheckedAt = cursor.getLong(15),
+                isRemoved = cursor.getInt(16) == 1
             )
         }
     }
