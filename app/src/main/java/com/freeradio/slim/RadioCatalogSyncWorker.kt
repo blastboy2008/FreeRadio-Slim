@@ -29,12 +29,10 @@ object RadioCatalogSyncScheduler {
         val constraints = connectedNetworkConstraints()
         val database = RadioCatalogDatabase.get(context)
 
-        // Recover an existing SQLite catalogue written by older releases even if the
-        // completion preference was not persisted before Android killed the process.
+        // Recover an existing SQLite catalogue before scheduling a first-time import.
         if (database.hasSavedCatalog() && !preferences.getBoolean("catalog_initial_complete", false)) {
             val now = System.currentTimeMillis()
-            val editor = preferences.edit()
-                .putBoolean("catalog_initial_complete", true)
+            val editor = preferences.edit().putBoolean("catalog_initial_complete", true)
             if (preferences.getLong("catalog_initial_completed_at", 0L) == 0L) {
                 editor.putLong("catalog_initial_completed_at", now)
             }
@@ -77,13 +75,9 @@ object RadioCatalogSyncScheduler {
         )
     }
 
-    internal fun scheduleDeltaAfterInitial(context: Context, constraints: Constraints) {
-        scheduleDelta(context, constraints)
-    }
-
-    private fun scheduleDelta(context: Context, constraints: Constraints) {
+    fun scheduleDelta(context: Context, constraints: Constraints = connectedNetworkConstraints()) {
         val workManager = WorkManager.getInstance(context)
-        // Retire the older daily schedule and replace it with a stable 12-hour sync.
+        // Upgrade the old 24-hour schedule to one stable 12-hour schedule.
         workManager.cancelUniqueWork("freeradio-catalog-delta-daily")
         val periodic = PeriodicWorkRequestBuilder<RadioCatalogSyncWorker>(12, TimeUnit.HOURS)
             .setConstraints(constraints)
@@ -186,7 +180,7 @@ class RadioCatalogSyncWorker(
                 val constraints = Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build()
-                scheduleDeltaAfterInitial(applicationContext, constraints)
+                RadioCatalogSyncScheduler.scheduleDelta(applicationContext, constraints)
             }
 
             if (!preferences.getBoolean("catalog_initial_complete", false)) {
@@ -279,7 +273,7 @@ class RadioCatalogSyncWorker(
                 val constraints = Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build()
-                RadioCatalogSyncScheduler.scheduleDeltaAfterInitial(applicationContext, constraints)
+                RadioCatalogSyncScheduler.scheduleDelta(applicationContext, constraints)
                 return@withContext Result.success()
             }
 
