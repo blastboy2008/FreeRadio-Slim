@@ -99,6 +99,7 @@ private fun FreeRadioApp(context: Context) {
     var selectedGenre by remember { mutableStateOf(prefs.getString("selected_genre", "") ?: "") }
     var search by remember { mutableStateOf(prefs.getString("station_search", "") ?: "") }
     var current by remember { mutableStateOf<Station?>(null) }
+    var playQueue by remember { mutableStateOf<List<Station>>(emptyList()) }
     var liveTrackTitle by remember { mutableStateOf("") }
     var liveTrackArtist by remember { mutableStateOf("") }
     var favorites by remember { mutableStateOf(RadioStationStore.readFavorites(context)) }
@@ -159,6 +160,17 @@ private fun FreeRadioApp(context: Context) {
 
     DisposableEffect(controller) {
         val mediaController = controller
+        if (mediaController != null && playQueue.isEmpty()) {
+            val mediaId = mediaController.currentMediaItem?.mediaId.orEmpty()
+            if (mediaId.isNotBlank()) {
+                scope.launch {
+                    val restored = withContext(Dispatchers.IO) {
+                        RadioStationStore.readStationsByIds(context, setOf(mediaId)).firstOrNull()
+                    }
+                    if (restored != null) current = restored
+                }
+            }
+        }
         if (mediaController == null) {
             onDispose { }
         } else {
@@ -168,6 +180,7 @@ private fun FreeRadioApp(context: Context) {
                     liveTrackArtist = mediaItem?.mediaMetadata?.artist?.toString().orEmpty()
                     val mediaId = mediaItem?.mediaId.orEmpty()
                     if (mediaId.isNotBlank()) {
+                        current = playQueue.firstOrNull { it.id == mediaId } ?: current
                         scope.launch {
                             val found = withContext(Dispatchers.IO) {
                                 RadioStationStore.readStationsByIds(context, setOf(mediaId)).firstOrNull()
@@ -234,6 +247,15 @@ private fun FreeRadioApp(context: Context) {
         executor.execute {
             try {
                 val database = RadioCatalogDatabase.get(context)
+                if (database.hasSavedCatalog() && !prefs.getBoolean("catalog_initial_complete", false)) {
+                    prefs.edit {
+                        putBoolean("catalog_initial_complete", true)
+                        if (getLong("catalog_initial_completed_at", 0L) == 0L) {
+                            putLong("catalog_initial_completed_at", System.currentTimeMillis())
+                        }
+                    }
+                    RadioCatalogSyncScheduler.schedule(context)
+                }
                 val removedIds = RadioStationStore.readRemovedStationIds(context)
                 val total = if (useCustom) {
                     customStations.count {
@@ -324,6 +346,8 @@ private fun FreeRadioApp(context: Context) {
         liveTrackTitle = station.name
         liveTrackArtist = station.country.ifBlank { station.genre }
         val playlist = (stationList + station).distinctBy { it.url.trim().lowercase() }
+        playQueue = playlist
+        prefs.edit { putString("last_station_id", station.id) }
         val startIndex = playlist.indexOfFirst { it.url.trim().equals(station.url.trim(), true) }.coerceAtLeast(0)
         controller?.let { mediaController ->
             mediaController.repeatMode = Player.REPEAT_MODE_ALL
@@ -335,30 +359,31 @@ private fun FreeRadioApp(context: Context) {
 
     fun playRandomRadio() {
         status = tr(language, "random_searching")
+        val country = selectedCountryCode.takeIf { it.isNotBlank() }
+        val genre = selectedGenre.takeIf { it.isNotBlank() }
         executor.execute {
             try {
                 val database = RadioCatalogDatabase.get(context)
-                val candidates = database.queryRandomWorkingStations(null, 500)
-                val selectedTag = selectedGenre.takeIf { it.isNotBlank() }
-                    ?: candidates.flatMap { station ->
-                        station.genreTags + station.genre
-                    }.map { it.trim().lowercase() }
-                        .filter { it.isNotBlank() }
-                        .distinct()
-                        .randomOrNull()
-                val queue = if (selectedTag.isNullOrBlank()) candidates
-                    else database.queryRandomWorkingStations(selectedTag, 250)
-
+                val queue = database.queryRandomWorkingStations(
+                    countryCode = country,
+                    genreTag = genre,
+                    limit = 250
+                )
                 scope.launch {
                     if (queue.isEmpty()) {
                         status = tr(language, "random_no_stations")
                     } else {
                         playStationFromList(queue.first(), queue)
-                        val genreLabel = selectedTag?.let { tag ->
-                            genres.firstOrNull { it.tag.equals(tag, true) }?.label
-                                ?: tag.replace('-', ' ').replaceFirstChar { it.uppercase() }
+                        val genreLabel = genre?.let { tag ->
+                            genres.firstOrNull { it.tag.equals(tag, true) }?.label ?: tag
                         } ?: tr(language, "all_genres")
-                        status = tr(language, "random_playing", "genre" to genreLabel)
+                        val countryLabel = selectedCountry?.name
+                            ?: countries.firstOrNull { it.code.equals(country, true) }?.name
+                        status = tr(
+                            language,
+                            "random_playing",
+                            "genre" to genreLabel
+                        ) + (countryLabel?.let { " · $it" } ?: "")
                     }
                 }
             } catch (error: Exception) {
@@ -366,7 +391,6 @@ private fun FreeRadioApp(context: Context) {
             }
         }
     }
-
 
     LaunchedEffect(language) {
         val locale = language
@@ -437,20 +461,82 @@ private fun FreeRadioApp(context: Context) {
         Scaffold(
             containerColor = AppBackground,
             bottomBar = {
-                NavigationBar(containerColor = AppPanel) {
-                    val navItems = listOf(
-                        "radio" to Icons.Default.Radio,
-                        "favorites" to Icons.Default.Favorite,
-                        "music" to Icons.Default.LibraryMusic,
-                        "settings" to Icons.Default.Tune
-                    )
-                    navItems.forEach { (key, icon) ->
-                        NavigationBarItem(
-                            selected = tab == key,
-                            onClick = { tab = key; prefs.edit { putString("selected_tab", key) } },
-                            icon = { Icon(icon, null) },
-                            label = { Text(tr(language, key)) }
+                Column {
+                    current?.let { station ->
+                        Surface(
+                            color = AppPanel,
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.GraphicEq, null, tint = AppAccent, modifier = Modifier.size(28.dp))
+                                Column(Modifier.weight(1f).clickable { tab = "radio" }) {
+                                    Text(station.name, maxLines = 1, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        liveTrackTitle.takeIf { it.isNotBlank() && !it.equals(station.name, true) }
+                                            ?: station.country.ifBlank { station.genre },
+                                        color = AppMuted,
+                                        maxLines = 1,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                IconButton(
+                                    enabled = playQueue.isNotEmpty(),
+                                    onClick = {
+                                        val id = controller?.currentMediaItem?.mediaId.orEmpty()
+                                        val index = playQueue.indexOfFirst { it.id == id }
+                                        val target = if (index > 0) playQueue[index - 1] else playQueue.lastOrNull()
+                                        if (target != null) playStationFromList(target, playQueue)
+                                    }
+                                ) { Icon(Icons.Default.SkipPrevious, tr(language, "previous_station")) }
+                                IconButton(
+                                    onClick = {
+                                        if (controller?.isPlaying == true) controller?.pause() else controller?.play()
+                                    }
+                                ) {
+                                    Icon(
+                                        if (controller?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        tr(language, "playback")
+                                    )
+                                }
+                                IconButton(
+                                    enabled = playQueue.isNotEmpty(),
+                                    onClick = {
+                                        val id = controller?.currentMediaItem?.mediaId.orEmpty()
+                                        val index = playQueue.indexOfFirst { it.id == id }
+                                        if (index >= 0 && index < playQueue.lastIndex) {
+                                            playStationFromList(playQueue[index + 1], playQueue)
+                                        } else {
+                                            status = tr(language, "queue_end_country")
+                                            playRandomRadio()
+                                        }
+                                    }
+                                ) { Icon(Icons.Default.SkipNext, tr(language, "next_station")) }
+                                IconButton(onClick = { playRandomRadio() }) {
+                                    Icon(Icons.Default.Shuffle, tr(language, "random_radio"))
+                                }
+                            }
+                        }
+                    }
+                    NavigationBar(containerColor = AppPanel) {
+                        val navItems = listOf(
+                            "radio" to Icons.Default.Radio,
+                            "favorites" to Icons.Default.Favorite,
+                            "music" to Icons.Default.LibraryMusic,
+                            "settings" to Icons.Default.Tune
                         )
+                        navItems.forEach { (key, icon) ->
+                            NavigationBarItem(
+                                selected = tab == key,
+                                onClick = { tab = key; prefs.edit { putString("selected_tab", key) } },
+                                icon = { Icon(icon, null) },
+                                label = { Text(tr(language, key)) }
+                            )
+                        }
                     }
                 }
             }
@@ -659,41 +745,7 @@ private fun FreeRadioApp(context: Context) {
                     )
                 }
 
-                current?.let { station ->
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        color = AppPanel,
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.GraphicEq, null, tint = AppAccent, modifier = Modifier.size(34.dp))
-                            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                                Text(station.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                if (liveTrackTitle.isNotBlank() && !liveTrackTitle.equals(station.name, true)) {
-                                    Text(liveTrackTitle, color = Color(0xFFE6DFFF), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                    Text(liveTrackArtist.ifBlank { station.country }, color = AppMuted, style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                } else {
-                                    Text(
-                                        station.country.ifBlank { station.genre },
-                                        color = AppMuted,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = {
-                                    if (controller?.isPlaying == true) controller?.pause() else controller?.play()
-                                }
-                            ) {
-                                Icon(
-                                    if (controller?.isPlaying == true) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    tr(language, "playback")
-                                )
-                            }
-                        }
-                    }
-                }
+
             }
         }
     }
