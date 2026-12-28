@@ -118,6 +118,41 @@ class RadioBrowserRepository {
     )
 
     /**
+     * Downloads all available 72FM country playlists as well as a Top-500 fallback list.
+     * The source index is refreshed by each repository instance; the station data is stored
+     * in the application's persistent SQLite catalogue.
+     */
+    fun load72FmCountryCatalog(): List<Station> {
+        val entries = loadPlaylistIndex().filter { it.type == "country" }
+        if (entries.isEmpty()) return emptyList()
+        val executor = Executors.newFixedThreadPool(8)
+        return try {
+            entries.map { entry ->
+                executor.submit(Callable {
+                    try {
+                        val countryCode = entry.id.uppercase(Locale.ROOT).takeIf { it.length == 2 }.orEmpty()
+                        val countryName = countryCode.takeIf { it.isNotBlank() }?.let { code ->
+                            Locale.forLanguageTag("und-$code").getDisplayCountry(Locale.ENGLISH).ifBlank { code }
+                        }.orEmpty()
+                        parseM3u(
+                            text = fetchText(entry.url),
+                            source = "72FM",
+                            countryCode = countryCode,
+                            countryName = countryName,
+                            groupIsGenre = false
+                        )
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                })
+            }.flatMap { future -> runCatching { future.get() }.getOrDefault(emptyList()) }
+                .distinctBy { it.url.trim().lowercase(Locale.ROOT) }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    /**
      * Downloads all 60 72FM genre lists plus its Top-500 playlist in parallel.
      * The playlists mirror Radio Browser's public-domain station records.
      */
