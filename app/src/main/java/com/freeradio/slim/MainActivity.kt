@@ -250,7 +250,7 @@ private fun FreeRadioApp(context: Context) {
                 if (database.hasSavedCatalog() && !prefs.getBoolean("catalog_initial_complete", false)) {
                     prefs.edit {
                         putBoolean("catalog_initial_complete", true)
-                        if (getLong("catalog_initial_completed_at", 0L) == 0L) {
+                        if (preferences.getLong("catalog_initial_completed_at", 0L) == 0L) {
                             putLong("catalog_initial_completed_at", System.currentTimeMillis())
                         }
                     }
