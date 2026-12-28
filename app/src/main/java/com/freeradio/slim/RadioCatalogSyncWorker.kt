@@ -32,14 +32,15 @@ object RadioCatalogSyncScheduler {
         // Recover an existing SQLite catalogue before scheduling a first-time import.
         if (database.hasSavedCatalog() && !preferences.getBoolean("catalog_initial_complete", false)) {
             val now = System.currentTimeMillis()
-            val editor = preferences.edit().putBoolean("catalog_initial_complete", true)
-            if (preferences.getLong("catalog_initial_completed_at", 0L) == 0L) {
-                editor.putLong("catalog_initial_completed_at", now)
+            preferences.edit {
+                putBoolean("catalog_initial_complete", true)
+                if (preferences.getLong("catalog_initial_completed_at", 0L) == 0L) {
+                    putLong("catalog_initial_completed_at", now)
+                }
+                if (preferences.getLong("catalog_last_sync_epoch_ms", 0L) == 0L) {
+                    putLong("catalog_last_sync_epoch_ms", now)
+                }
             }
-            if (preferences.getLong("catalog_last_sync_epoch_ms", 0L) == 0L) {
-                editor.putLong("catalog_last_sync_epoch_ms", now)
-            }
-            editor.apply()
         }
 
         if (!preferences.getBoolean("catalog_initial_complete", false)) {
