@@ -80,7 +80,12 @@ private val russianStrings = mapOf(
     "mobile_quality" to "Качество потока",
     "mobile_quality_balanced" to "Экономия трафика",
     "mobile_quality_best" to "Лучшее качество",
-    "mobile_quality_note" to "На Wi-Fi — максимум. На мобильной сети — до 128 кбит/с, если поток поддерживает выбор качества; иначе используется доступный поток."
+    "mobile_quality_note" to "На Wi-Fi — максимум. На мобильной сети — до 128 кбит/с, если поток поддерживает выбор качества; иначе используется доступный поток.",
+    "previous_station" to "Предыдущая станция",
+    "next_station" to "Следующая станция",
+    "queue_end_country" to "Список станций закончился. Подбираем станцию с учётом фильтров…",
+    "catalog_saved" to "Сохранённый каталог восстановлен.",
+    "catalog_updating_12h" to "Автообновление каталога каждые 12 часов."
 )
 
 private val englishStrings = mapOf(
@@ -163,7 +168,12 @@ private val englishStrings = mapOf(
     "mobile_quality" to "Stream quality",
     "mobile_quality_balanced" to "Save mobile data",
     "mobile_quality_best" to "Best available",
-    "mobile_quality_note" to "Wi-Fi uses the highest available quality. Mobile data is limited to 128 kbps when the stream supports adaptive quality; otherwise its available quality is used."
+    "mobile_quality_note" to "Wi-Fi uses the highest available quality. Mobile data is limited to 128 kbps when the stream supports adaptive quality; otherwise its available quality is used.",
+    "previous_station" to "Previous station",
+    "next_station" to "Next station",
+    "queue_end_country" to "Station list ended. Finding another station using your filters…",
+    "catalog_saved" to "Saved catalogue restored.",
+    "catalog_updating_12h" to "Catalogue updates automatically every 12 hours."
 )
 
 fun tr(language: String, key: String, vararg values: Pair<String, String>): String {
