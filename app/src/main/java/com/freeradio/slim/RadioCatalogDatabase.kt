@@ -195,23 +195,6 @@ class RadioCatalogDatabase private constructor(context: Context) :
             }
         }
 
-    /** Return a deduplicated playback queue for country/genre filters. */
-    fun queryRandomWorkingStations(
-        countryCode: String? = null,
-        genreTag: String? = null,
-        limit: Int = 250
-    ): List<Station> {
-        val (where, args) = buildFilter(countryCode, genreTag, "")
-        val sql = "SELECT * FROM $TABLE WHERE is_removed=0 AND health_working=1 AND is_custom=0$where " +
-            "ORDER BY RANDOM() LIMIT ?"
-        return readableDatabase.rawQuery(
-            sql,
-            (args + limit.coerceIn(1, 1000).toString()).toTypedArray()
-        ).use { cursor ->
-            buildList { while (cursor.moveToNext()) add(cursor.toStation()) }
-        }
-    }
-
     /** Returns a random queue from the selected country and genre. */
     fun queryRandomWorkingStations(
         countryCode: String? = null,
