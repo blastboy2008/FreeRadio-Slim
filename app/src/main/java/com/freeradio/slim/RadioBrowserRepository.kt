@@ -164,6 +164,21 @@ class RadioBrowserRepository {
     }
 
     /**
+     * Imports high-quality M3U8 streams from Pulham's public playlist repository.
+     * Only direct HTTP(S) stream entries are accepted by the shared M3U parser.
+     */
+    fun loadPulhamHighQualityCatalog(): List<Station> {
+        val url = "https://raw.githubusercontent.com/Pulham/Internet-Radio-HQ-URL-playlists/main/Radio%20Stations.m3u8"
+        return parseM3u(
+            text = fetchText(url),
+            source = "Internet Radio HQ · Pulham",
+            countryCode = null,
+            countryName = "",
+            groupIsGenre = true
+        )
+    }
+
+    /**
      * Imports OpenStations. Entries explicitly flagged restricted by the maintainers are skipped.
      * Source attribution is retained in each station record under CC BY 4.0.
      */
