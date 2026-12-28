@@ -37,10 +37,10 @@ object RadioCatalogSyncScheduler {
             val recoveredCursor = preferences.getString("catalog_last_change_uuid", null)
             preferences.edit {
                 putBoolean("catalog_initial_complete", true)
-                if (getLong("catalog_initial_completed_at", 0L) == 0L) {
+                if (preferences.getLong("catalog_initial_completed_at", 0L) == 0L) {
                     putLong("catalog_initial_completed_at", System.currentTimeMillis())
                 }
-                if (getLong("catalog_last_sync_epoch_ms", 0L) == 0L) {
+                if (preferences.getLong("catalog_last_sync_epoch_ms", 0L) == 0L) {
                     putLong("catalog_last_sync_epoch_ms", System.currentTimeMillis())
                 }
             }
@@ -173,10 +173,10 @@ class RadioCatalogSyncWorker(
                 // Recover state if the process was killed after SQLite committed the catalog.
                 preferences.edit {
                     putBoolean("catalog_initial_complete", true)
-                    if (getLong("catalog_initial_completed_at", 0L) == 0L) {
+                    if (preferences.getLong("catalog_initial_completed_at", 0L) == 0L) {
                         putLong("catalog_initial_completed_at", System.currentTimeMillis())
                     }
-                    if (getLong("catalog_last_sync_epoch_ms", 0L) == 0L) {
+                    if (preferences.getLong("catalog_last_sync_epoch_ms", 0L) == 0L) {
                         putLong("catalog_last_sync_epoch_ms", System.currentTimeMillis())
                     }
                 }
