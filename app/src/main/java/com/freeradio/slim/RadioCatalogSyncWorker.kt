@@ -110,9 +110,10 @@ class RadioCatalogSyncWorker(
         val pageSize = 5000
 
         try {
+            val catalogueRefreshIntervalMs = 12L * 60L * 60L * 1000L
             val openStationsLastSync = preferences.getLong("catalog_openstations_sync_epoch_ms", 0L)
             val openStationsNow = System.currentTimeMillis()
-            if (openStationsLastSync == 0L || openStationsNow - openStationsLastSync >= 7L * 24L * 60L * 60L * 1000L) {
+            if (openStationsLastSync == 0L || openStationsNow - openStationsLastSync >= catalogueRefreshIntervalMs) {
                 try {
                     val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
                     val openStations = repository.loadOpenStationsCatalog().filterNot { it.id in removedIds }
@@ -130,7 +131,7 @@ class RadioCatalogSyncWorker(
 
             val playlistLastSync = preferences.getLong("catalog_72fm_sync_epoch_ms", 0L)
             val playlistNow = System.currentTimeMillis()
-            if (playlistLastSync == 0L || playlistNow - playlistLastSync >= 7L * 24L * 60L * 60L * 1000L) {
+            if (playlistLastSync == 0L || playlistNow - playlistLastSync >= catalogueRefreshIntervalMs) {
                 try {
                     val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
                     val playlistStations = repository.load72FmGenreCatalog().filterNot { it.id in removedIds }
@@ -146,9 +147,28 @@ class RadioCatalogSyncWorker(
                 }
             }
 
+            val countryPlaylistLastSync = preferences.getLong("catalog_72fm_countries_sync_epoch_ms", 0L)
+            val countryPlaylistNow = System.currentTimeMillis()
+            if (countryPlaylistLastSync == 0L || countryPlaylistNow - countryPlaylistLastSync >= catalogueRefreshIntervalMs) {
+                try {
+                    val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
+                    val countryStations = repository.load72FmCountryCatalog()
+                        .filterNot { it.id in removedIds }
+                    if (countryStations.isNotEmpty()) {
+                        database.upsertStations(countryStations)
+                        preferences.edit {
+                            putLong("catalog_72fm_countries_sync_epoch_ms", countryPlaylistNow)
+                            putInt("catalog_72fm_countries_station_count", countryStations.size)
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Country lists are supplemental to the primary Radio Browser delta feed.
+                }
+            }
+
             val highQualityLastSync = preferences.getLong("catalog_pulham_sync_epoch_ms", 0L)
             val highQualityNow = System.currentTimeMillis()
-            if (highQualityLastSync == 0L || highQualityNow - highQualityLastSync >= 7L * 24L * 60L * 60L * 1000L) {
+            if (highQualityLastSync == 0L || highQualityNow - highQualityLastSync >= catalogueRefreshIntervalMs) {
                 try {
                     val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
                     val hqStations = repository.loadPulhamHighQualityCatalog()
