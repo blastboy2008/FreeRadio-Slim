@@ -21,31 +21,27 @@ import java.util.concurrent.TimeUnit
 
 object RadioCatalogSyncScheduler {
     private const val INITIAL_WORK = "freeradio-catalog-initial"
-    private const val DAILY_WORK = "freeradio-catalog-delta-12h"
+    private const val PERIODIC_WORK = "freeradio-catalog-delta-12h"
+    private const val ONE_TIME_SYNC = "freeradio-catalog-sync-now"
 
     fun schedule(context: Context) {
         val preferences = context.getSharedPreferences(RadioStationStore.PREFS, Context.MODE_PRIVATE)
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
-
+        val constraints = connectedNetworkConstraints()
         val database = RadioCatalogDatabase.get(context)
-        val hasSavedCatalog = database.hasSavedCatalog()
-        if (hasSavedCatalog && !preferences.getBoolean("catalog_initial_complete", false)) {
-            // A previous app build may have stored the complete SQLite catalog before its
-            // SharedPreferences completion flag was written. Recover it instead of downloading all pages.
-            val recoveredCursor = preferences.getString("catalog_last_change_uuid", null)
-            preferences.edit {
-                putBoolean("catalog_initial_complete", true)
-                if (preferences.getLong("catalog_initial_completed_at", 0L) == 0L) {
-                    putLong("catalog_initial_completed_at", System.currentTimeMillis())
-                }
-                if (preferences.getLong("catalog_last_sync_epoch_ms", 0L) == 0L) {
-                    putLong("catalog_last_sync_epoch_ms", System.currentTimeMillis())
-                }
+
+        // Recover an existing SQLite catalogue written by older releases even if the
+        // completion preference was not persisted before Android killed the process.
+        if (database.hasSavedCatalog() && !preferences.getBoolean("catalog_initial_complete", false)) {
+            val now = System.currentTimeMillis()
+            val editor = preferences.edit()
+                .putBoolean("catalog_initial_complete", true)
+            if (preferences.getLong("catalog_initial_completed_at", 0L) == 0L) {
+                editor.putLong("catalog_initial_completed_at", now)
             }
-            scheduleDelta(context, constraints)
-            if (recoveredCursor.isNullOrBlank()) requestIncrementalSync(context)
+            if (preferences.getLong("catalog_last_sync_epoch_ms", 0L) == 0L) {
+                editor.putLong("catalog_last_sync_epoch_ms", now)
+            }
+            editor.apply()
         }
 
         if (!preferences.getBoolean("catalog_initial_complete", false)) {
@@ -59,19 +55,10 @@ object RadioCatalogSyncScheduler {
             )
         } else {
             scheduleDelta(context, constraints)
+            if (preferences.getString("catalog_last_change_uuid", null).isNullOrBlank()) {
+                requestIncrementalSync(context)
+            }
         }
-    }
-
-    internal fun scheduleDeltaAfterInitial(context: Context, constraints: Constraints) {
-        scheduleDelta(context, constraints)
-    }
-
-    internal fun scheduleDeltaAfterInitialVerified(context: Context, constraints: Constraints) {
-        scheduleDelta(context, constraints)
-    }
-
-// Verified scheduling alias for the initial import completion path.
-        scheduleDelta(context, constraints)
     }
 
     fun requestIncrementalSync(context: Context) {
@@ -80,30 +67,38 @@ object RadioCatalogSyncScheduler {
             schedule(context)
             return
         }
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
         val request = OneTimeWorkRequestBuilder<RadioCatalogSyncWorker>()
-            .setConstraints(constraints)
+            .setConstraints(connectedNetworkConstraints())
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
-            "freeradio-catalog-sync-now",
+            ONE_TIME_SYNC,
             ExistingWorkPolicy.KEEP,
             request
         )
     }
 
+    internal fun scheduleDeltaAfterInitial(context: Context, constraints: Constraints) {
+        scheduleDelta(context, constraints)
+    }
+
     private fun scheduleDelta(context: Context, constraints: Constraints) {
-        WorkManager.getInstance(context).cancelUniqueWork("freeradio-catalog-delta-daily")
+        val workManager = WorkManager.getInstance(context)
+        // Retire the older daily schedule and replace it with a stable 12-hour sync.
+        workManager.cancelUniqueWork("freeradio-catalog-delta-daily")
         val periodic = PeriodicWorkRequestBuilder<RadioCatalogSyncWorker>(12, TimeUnit.HOURS)
             .setConstraints(constraints)
             .build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-            DAILY_WORK,
+        workManager.enqueueUniquePeriodicWork(
+            PERIODIC_WORK,
             ExistingPeriodicWorkPolicy.UPDATE,
             periodic
         )
     }
+
+    private fun connectedNetworkConstraints(): Constraints =
+        Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
 }
 
 class RadioCatalogSyncWorker(
