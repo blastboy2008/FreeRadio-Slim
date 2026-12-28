@@ -67,7 +67,13 @@ class RadioCatalogDatabase private constructor(context: Context) :
                 val url = incoming.url.trim()
                 if (!isHttpUrl(url)) return@forEach
                 val key = normalizeUrl(url)
-                val existing = findByUrl(db, key)
+                val namedMatch = findStrongNameMatch(
+                    db,
+                    incoming.name,
+                    incoming.countryCode,
+                    incoming.genre
+                )
+                val existing = findByUrl(db, key) ?: namedMatch
                 val chosen = merge(existing, incoming.copy(url = url))
                 val upstreamReportsBroken = incoming.lastCheckOk == false
                 val alreadyFailed = existing?.working == false
@@ -100,6 +106,9 @@ class RadioCatalogDatabase private constructor(context: Context) :
                     put("failed_since", firstFailureAt)
                     put("last_checked_at", healthCheckedAt)
                     put("is_removed", 0)
+                }
+                if (existing != null && existing.url.isNotBlank() && normalizeUrl(existing.url) != key) {
+                    db.delete(TABLE, "url_key=?", arrayOf(normalizeUrl(existing.url)))
                 }
                 db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE)
             }
@@ -175,19 +184,74 @@ class RadioCatalogDatabase private constructor(context: Context) :
         }
     }
 
-    /** Returns a random queue of stations known to be working, optionally restricted to one genre. */
-    fun queryRandomWorkingStations(genreTag: String? = null, limit: Int = 250): List<Station> {
-        val (where, args) = buildFilter(null, genreTag, "")
+    /** Returns a random queue from the selected country and genre. */
+    fun queryRandomWorkingStations(
+        countryCode: String? = null,
+        genreTag: String? = null,
+        limit: Int = 250
+    ): List<Station> {
+        val (where, args) = buildFilter(countryCode, genreTag, "")
         val sql = "SELECT * FROM $TABLE WHERE is_removed=0 AND health_working=1 AND is_custom=0$where ORDER BY RANDOM() LIMIT ?"
         return readableDatabase.rawQuery(
             sql,
-            (args + limit.coerceIn(1, 500).toString()).toTypedArray()
+            (args + limit.coerceIn(1, 1000).toString()).toTypedArray()
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) add(cursor.toStation())
             }
         }
     }
+
+    fun countAllStations(): Int =
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM $TABLE WHERE is_removed=0",
+            null
+        ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+
+    fun hasSavedCatalog(): Boolean = countAllStations() > 0
+
+    private fun findStrongNameMatch(
+        db: SQLiteDatabase,
+        name: String,
+        countryCode: String
+    ): ExistingStation? {
+        val normalized = normalizeStationName(name)
+        if (normalized.length < 5) return null
+        val country = countryCode.trim().uppercase(Locale.ROOT)
+        return db.rawQuery(
+            "SELECT station_id, url, name, genre, genre_tags, country, country_code, bitrate, codec, source, is_custom, change_uuid, last_change_time, health_working, failed_since, last_checked_at, is_removed " +
+                "FROM $TABLE WHERE is_removed=0 AND is_custom=0 AND LOWER(name)=? AND country_code=? " +
+                "ORDER BY CASE WHEN source LIKE '%Radio Browser%' THEN 0 ELSE 1 END LIMIT 1",
+            arrayOf(normalized, country)
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) null else ExistingStation(
+                id = cursor.getString(0),
+                url = cursor.getString(1),
+                name = cursor.getString(2),
+                genre = cursor.getString(3),
+                genreTags = decodeTags(cursor.getString(4)),
+                country = cursor.getString(5),
+                countryCode = cursor.getString(6),
+                bitrate = cursor.getInt(7),
+                codec = cursor.getString(8),
+                source = cursor.getString(9),
+                isCustom = cursor.getInt(10) == 1,
+                changeUuid = cursor.getString(11),
+                lastChangeTime = cursor.getString(12),
+                working = cursor.getInt(13) == 1,
+                failedSince = cursor.getLong(14),
+                lastCheckedAt = cursor.getLong(15),
+                isRemoved = cursor.getInt(16) == 1
+            )
+        }
+    }
+
+    private fun normalizeStationName(value: String): String =
+        value.lowercase(Locale.ROOT)
+            .replace(Regex("""\\([^)]*\\)|\\[[^]]*\\]"""), " ")
+            .replace(Regex("""[^\\p{L}\\p{N}]+"""), " ")
+            .replace(Regex("""\\s+"""), " ")
+            .trim()
 
 
     /**
@@ -364,7 +428,8 @@ class RadioCatalogDatabase private constructor(context: Context) :
         ).use { cursor ->
             if (!cursor.moveToFirst()) null else ExistingStation(
                 id = cursor.getString(0),
-                name = cursor.getString(1),
+                url = cursor.getString(1),
+                name = cursor.getString(2),
                 genre = cursor.getString(2),
                 genreTags = decodeTags(cursor.getString(3)),
                 country = cursor.getString(4),
@@ -385,6 +450,7 @@ class RadioCatalogDatabase private constructor(context: Context) :
 
     private data class ExistingStation(
         val id: String,
+        val url: String,
         val name: String,
         val genre: String,
         val genreTags: List<String>,
@@ -410,6 +476,7 @@ class RadioCatalogDatabase private constructor(context: Context) :
             id = old.id.takeIf { oldHasUuid } ?: incoming.id
         )
         return preferred.copy(
+            url = incoming.url.ifBlank { old.url },
             name = preferred.name.ifBlank { old.name },
             genre = preferred.genre.ifBlank { old.genre },
             genreTags = (old.genreTags + incoming.genreTags).distinct(),
