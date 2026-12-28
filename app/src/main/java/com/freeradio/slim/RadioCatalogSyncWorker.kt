@@ -149,6 +149,25 @@ class RadioCatalogSyncWorker(
                 }
             }
 
+            val highQualityLastSync = preferences.getLong("catalog_pulham_sync_epoch_ms", 0L)
+            val highQualityNow = System.currentTimeMillis()
+            if (highQualityLastSync == 0L || highQualityNow - highQualityLastSync >= 7L * 24L * 60L * 60L * 1000L) {
+                try {
+                    val removedIds = RadioStationStore.readRemovedStationIds(applicationContext)
+                    val hqStations = repository.loadPulhamHighQualityCatalog()
+                        .filterNot { it.id in removedIds }
+                    if (hqStations.isNotEmpty()) {
+                        database.upsertStations(hqStations)
+                        preferences.edit {
+                            putLong("catalog_pulham_sync_epoch_ms", highQualityNow)
+                            putInt("catalog_pulham_station_count", hqStations.size)
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Optional high-quality sources must not interrupt the main incremental sync.
+                }
+            }
+
             val initialComplete = preferences.getBoolean("catalog_initial_complete", false)
             if (!initialComplete && database.hasSavedCatalog()) {
                 // Recover state if the process was killed after SQLite committed the catalog.
