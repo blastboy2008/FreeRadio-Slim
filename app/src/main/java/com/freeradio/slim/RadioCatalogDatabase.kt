@@ -70,8 +70,7 @@ class RadioCatalogDatabase private constructor(context: Context) :
                 val namedMatch = findStrongNameMatch(
                     db,
                     incoming.name,
-                    incoming.countryCode,
-                    incoming.genre
+                    incoming.countryCode
                 )
                 val existing = findByUrl(db, key) ?: namedMatch
                 val chosen = merge(existing, incoming.copy(url = url))
