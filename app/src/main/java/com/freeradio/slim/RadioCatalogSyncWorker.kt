@@ -66,6 +66,14 @@ object RadioCatalogSyncScheduler {
         scheduleDelta(context, constraints)
     }
 
+    internal fun scheduleDeltaAfterInitialVerified(context: Context, constraints: Constraints) {
+        scheduleDelta(context, constraints)
+    }
+
+// Verified scheduling alias for the initial import completion path.
+        scheduleDelta(context, constraints)
+    }
+
     fun requestIncrementalSync(context: Context) {
         val preferences = context.getSharedPreferences(RadioStationStore.PREFS, Context.MODE_PRIVATE)
         if (!preferences.getBoolean("catalog_initial_complete", false)) {
