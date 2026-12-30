@@ -116,6 +116,9 @@ private fun FreeRadioApp(context: Context) {
     var loadingMore by remember { mutableStateOf(false) }
     var catalogTotalCount by remember { mutableIntStateOf(0) }
     var lastCatalogSyncAt by remember { mutableLongStateOf(prefs.getLong("catalog_last_sync_at", 0L)) }
+    var termsAccepted by remember {
+        mutableStateOf(prefs.getString("accepted_terms_version", "") == "1.0.5")
+    }
 
     val importPlaylist = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -441,6 +444,32 @@ private fun FreeRadioApp(context: Context) {
         }
     }
 
+    if (!termsAccepted) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(if (language == "ru") "Пользовательское соглашение" else "User agreement") },
+            text = {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        if (language == "ru") {
+                            "FreeRadio-Slim — проигрыватель интернет-радио. Приложение предоставляет интерфейс для доступа к потокам и каталогам третьих лиц и не является вещателем или правообладателем этих потоков. Публичный или бесплатный доступ сам по себе не означает отсутствия авторских и смежных прав.\n\n" +
+                            "Пользователь может добавлять собственные URL, M3U и иные источники. Пользователь обязан иметь законные основания для доступа к ним и использования.\n\n" +
+                            "Разработчик не гарантирует постоянную доступность, точность метаданных или правовой статус сторонних потоков. При получении обоснованной жалобы спорная запись может быть проверена и отключена. Соглашение не ограничивает права потребителей и ответственность, которую нельзя ограничить законом."
+                        } else {
+                            "FreeRadio-Slim is an internet radio player providing access to third-party streams and catalogues. Public or free access does not automatically mean a stream is free of copyright or related rights. Users may add their own URLs and playlists and must have lawful grounds to access and use them. Third-party availability and metadata are not guaranteed. Substantiated complaints may lead to an entry being disabled. Nothing here limits consumer rights or liability that cannot be excluded by law."
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    prefs.edit { putString("accepted_terms_version", "1.0.5") }
+                    termsAccepted = true
+                }) { Text(if (language == "ru") "Принимаю" else "I agree") }
+            }
+        )
+    }
+
     MaterialTheme(
         colorScheme = darkColorScheme(
             background = AppBackground,
@@ -482,6 +511,20 @@ private fun FreeRadioApp(context: Context) {
                                         color = AppMuted,
                                         maxLines = 1,
                                         style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val updated = if (station.id in favorites) favorites - station.id else favorites + station.id
+                                        favorites = updated
+                                        RadioStationStore.saveFavorites(context, updated)
+                                        knownStations = RadioStationStore.readStationsByIds(context, updated)
+                                    }
+                                ) {
+                                    Icon(
+                                        if (station.id in favorites) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                        tr(language, "favorite"),
+                                        tint = if (station.id in favorites) AppAccent else AppMuted
                                     )
                                 }
                                 IconButton(
@@ -1062,6 +1105,13 @@ private fun SettingsScreen(
             trackRange = 0f..100f
         )
     }
+    val volumeSliderState = remember(settingsPrefs) {
+        SliderState(
+            value = settingsPrefs.getFloat("player_volume", 1f).coerceIn(0f, 1f),
+            steps = 19,
+            trackRange = 0f..1f
+        )
+    }
     var mobileQualityMode by remember {
         mutableStateOf(settingsPrefs.getString("mobile_stream_quality", "balanced") ?: "balanced")
     }
@@ -1076,6 +1126,7 @@ private fun SettingsScreen(
         val saved = settingsPrefs.edit()
             .putFloat("buffer_seconds", bufferSliderState.value)
             .putFloat("bass_boost", bassSliderState.value)
+            .putFloat("player_volume", volumeSliderState.value)
             .putString("mobile_stream_quality", mobileQualityMode)
             .commit()
         settingsSaveMessage = tr(language, if (saved) "settings_saved" else "settings_save_error")
@@ -1101,6 +1152,13 @@ private fun SettingsScreen(
 
         HorizontalDivider(color = Color(0xFF30343D))
         Text(tr(language, "settings_sound"), style = MaterialTheme.typography.titleLarge)
+        Text(if (language == "ru") "Громкость внутри приложения: ${(volumeSliderState.value * 100).toInt()}%" else "App volume: ${(volumeSliderState.value * 100).toInt()}%")
+        Slider(
+            state = volumeSliderState,
+            onValueChange = { volumeSliderState.value = it },
+            onValueChangeFinished = persistSoundSettings
+        )
+        Text(if (language == "ru") "Громкость радио не зависит от системной громкости." else "Radio volume is independent of device volume.", color = AppMuted, style = MaterialTheme.typography.bodySmall)
         Text(tr(language, "target_buffer", "seconds" to bufferSliderState.value.toInt().toString()))
         Slider(
             state = bufferSliderState,
