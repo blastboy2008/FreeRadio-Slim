@@ -44,8 +44,16 @@ class RadioPlaybackService : MediaSessionService() {
     private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
         when (key) {
             "buffer_seconds" -> {
-                val newSeconds = prefs.getFloat("buffer_seconds", 5f).toInt().coerceIn(5, 60)
-                if (newSeconds != bufferSeconds) rebuildPlayer(newSeconds)
+                // Apply the requested buffer to the next player instance. Rebuilding the
+                // active ExoPlayer here interrupts live radio, so never restart playback
+                // merely because the user adjusted this setting.
+                bufferSeconds = prefs.getFloat("buffer_seconds", 5f).toInt().coerceIn(5, 60)
+            }
+            "player_volume" -> {
+                if (::player.isInitialized) {
+                    player.volume = prefs.getFloat("player_volume", 1f).coerceIn(0f, 1f)
+                }
+                standby?.volume = prefs.getFloat("player_volume", 1f).coerceIn(0f, 1f)
             }
             "bass_boost" -> {
                 bassBoostPercent = prefs.getFloat("bass_boost", 0f).toInt().coerceIn(0, 100)
@@ -64,6 +72,7 @@ class RadioPlaybackService : MediaSessionService() {
         bufferSeconds = preferences.getFloat("buffer_seconds", 5f).toInt().coerceIn(5, 60)
         bassBoostPercent = preferences.getFloat("bass_boost", 0f).toInt().coerceIn(0, 100)
         player = newPlayer(bufferSeconds)
+        player.volume = preferences.getFloat("player_volume", 1f).coerceIn(0f, 1f)
         val intent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         session = MediaSession.Builder(this, player).setSessionActivity(intent).build()
@@ -84,6 +93,9 @@ class RadioPlaybackService : MediaSessionService() {
             )
             .setPrioritizeTimeOverSizeThresholds(true).build()
         val createdPlayer = ExoPlayer.Builder(this).setLoadControl(load).build()
+        createdPlayer.volume = if (::preferences.isInitialized) {
+            preferences.getFloat("player_volume", 1f).coerceIn(0f, 1f)
+        } else 1f
         applyStreamQuality(createdPlayer)
         createdPlayer.setAudioAttributes(
             AudioAttributes.Builder()
